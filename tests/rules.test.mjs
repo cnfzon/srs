@@ -120,7 +120,9 @@ describe("Firestore 權限", () => {
     await assertFails(getDoc(doc(store("new"), "requests/r1")));
     await assertSucceeds(getDoc(doc(store("staff"), "requests/r1")));
     for (const uid of ["user", "staff"]) {
-      await assertFails(updateDoc(doc(store(uid), "requests/r1"), { status: "REDEEMED" }));
+      for (const status of ["REDEEMED", "RETURNED", "WASHING", "AVAILABLE"]) {
+        await assertFails(updateDoc(doc(store(uid), "requests/r1"), { status }));
+      }
       await assertFails(setDoc(doc(store(uid), "requests/r2"), { uid, status: "PENDING" }));
     }
   });

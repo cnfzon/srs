@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { adminAuth, adminDb } from "./admin";
+import { adminAuth } from "./admin";
 import { ReservationError } from "./reservations";
 
 /** 驗證登入者。回傳 uid，沒有有效登入就丟出 401 */
@@ -13,15 +13,6 @@ export async function requireUser(request: Request): Promise<string> {
   } catch {
     throw new ReservationError(401, "登入已失效，請重新登入");
   }
-}
-
-export async function requireStaff(request: Request): Promise<string> {
-  const uid = await requireUser(request);
-  const profile = await adminDb().collection("users").doc(uid).get();
-  if (!["staff", "admin"].includes(profile.get("role"))) {
-    throw new ReservationError(403, "只有據點人員可以核銷");
-  }
-  return uid;
 }
 
 /** 統一的錯誤處理：預期內的錯誤回傳原因，其他只記在伺服器端 */

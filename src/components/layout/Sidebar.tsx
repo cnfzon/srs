@@ -12,6 +12,7 @@ import {
   ScanLine,
   LogOut,
   Recycle,
+  WashingMachine,
 } from "lucide-react";
 import { auth } from "@/lib/firebase";
 import { signOut } from "firebase/auth";
@@ -29,6 +30,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/dashboard/map", label: "據點地圖", icon: <MapPin className="h-5 w-5" /> },
   { href: "/dashboard/request", label: "預約領取", icon: <ClipboardList className="h-5 w-5" /> },
   { href: "/dashboard/redeem", label: "核銷預約", icon: <ScanLine className="h-5 w-5" />, staffOnly: true },
+  { href: "/dashboard/returns", label: "歸還與清洗", icon: <WashingMachine className="h-5 w-5" />, staffOnly: true },
   { href: "/dashboard/3d-view", label: "夾爪 3D 模型", icon: <Box className="h-5 w-5" /> },
   { href: "/dashboard/remote-control", label: "機器人遠端操作", icon: <Gamepad2 className="h-5 w-5" /> },
 ];

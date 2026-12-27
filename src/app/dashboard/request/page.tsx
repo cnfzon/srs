@@ -11,6 +11,7 @@ import { callApi, errorMessage } from "@/lib/api";
 import { HOLD_MINUTES, MAX_PER_ITEM, STATUS_LABEL } from "@/lib/stock";
 import type { StockItem } from "@/lib/stock";
 import { useExpiryRelease } from "@/hooks/useExpiryRelease";
+import { useLoans } from "@/hooks/useLoans";
 import { useSession } from "@/hooks/useSession";
 import { useStations } from "@/hooks/useStations";
 
@@ -59,6 +60,7 @@ export default function RequestPage() {
           預約後庫存會為你保留 {HOLD_MINUTES} 分鐘，逾時自動釋放。每人一次一筆，每個品項最多 {MAX_PER_ITEM} 個。
         </p>
       </div>
+      <BorrowedList uid={user.uid} />
       {closedNotice && !reservation && (
         <p role="status" className="rounded-2xl border border-white/10 bg-white/5 p-4 text-sm font-bold text-slate-200">{closedNotice}</p>
       )}
@@ -70,6 +72,27 @@ export default function RequestPage() {
         <ReservationForm onCreated={() => setClosedNotice("這筆預約已結束（已領取、取消或逾時）。")} />
       )}
     </div>
+  );
+}
+
+/** 已領取、還沒歸還的容器。歸還時據點人員用代碼找到這筆紀錄 */
+function BorrowedList({ uid }: { uid: string }) {
+  const { loans } = useLoans(uid);
+  if (!loans?.length) return null;
+  return (
+    <section className="space-y-4 rounded-3xl border border-sky-500/30 bg-sky-500/5 p-6">
+      <h2 className="font-black text-white">借用中，歸還時請出示代碼</h2>
+      {loans.map((loan) => (
+        <div key={loan.id} className="flex items-center gap-5">
+          <div className="shrink-0 rounded-2xl bg-white p-3"><QRCodeSVG value={loan.id} size={88} /></div>
+          <div className="min-w-0 text-sm">
+            <p className="font-bold text-white">{loan.items.map((item) => `${item.name} × ${item.quantity}`).join("、")}</p>
+            <p className="text-slate-400">領取據點：{loan.stationName}</p>
+            <p className="break-all font-mono text-xs text-sky-300 select-all">{loan.id}</p>
+          </div>
+        </div>
+      ))}
+    </section>
   );
 }
 

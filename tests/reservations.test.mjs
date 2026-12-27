@@ -4,7 +4,7 @@ import { beforeEach, test } from "node:test";
 import { initializeApp } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
 import {
-  cancelReservation, createReservation, redeemReservation, releaseExpired,
+  advanceReturn, cancelReservation, createReservation, redeemReservation, releaseExpired,
 } from "../src/lib/server/reservations.ts";
 
 process.env.FIRESTORE_EMULATOR_HOST ??= "127.0.0.1:8080";
@@ -23,6 +23,11 @@ const fails = (promise, code, pattern) =>
 
 beforeEach(async () => {
   await fetch(`http://${process.env.FIRESTORE_EMULATOR_HOST}/emulator/v1/projects/${PROJECT}/databases/(default)/documents`, { method: "DELETE" });
+  await db.doc("users/staff").set({ role: "staff" });
+  await db.doc("users/u1").set({ role: "user" });
+  await db.doc("stations/s2").set({
+    name: "另一個據點", quantity: 1, status: "WARNING", inventory: [{ name: "循環杯", quantity: 1, unit: "個" }],
+  });
   await db.doc("stations/s1").set({
     name: "示範據點", quantity: 55, status: "STABLE",
     inventory: [{ name: "循環杯", quantity: 5, unit: "個" }, { name: "循環餐盒", quantity: 50, unit: "個" }],
@@ -81,6 +86,14 @@ test("核銷一次成功，第二次被拒，且庫存不會再變動", async ()
   assert.equal((await stock()).cups, 3);
 });
 
+test("一般使用者與沒有資料的帳號不能核銷", async () => {
+  const { id } = await createReservation(db, { uid: "u1", stationId: "s1", items: cups(2), now: T0 });
+  for (const staffUid of ["u1", "nobody"]) {
+    await fails(redeemReservation(db, { staffUid, id, now: minutes(5) }), 403, /據點人員/);
+  }
+  assert.equal(await status(id), "PENDING");
+});
+
 test("過期後才核銷：拒絕，並歸還庫存", async () => {
   const { id } = await createReservation(db, { uid: "u1", stationId: "s1", items: cups(2), now: T0 });
   await fails(redeemReservation(db, { staffUid: "staff", id, now: minutes(31) }), 409, /過期/);
@@ -123,4 +136,104 @@ test("不合理的輸入一律拒絕", async () => {
   await fails(attempt(cups(1), "../users/u1"), 404, /據點/);
   await fails(redeemReservation(db, { staffUid: "staff", id: "a/b", now: T0 }), 404, /代碼/);
   assert.equal((await stock()).cups, 5);
+});
+
+// ---- 歸還流程：已領取 → 已歸還 → 清洗中 → 可再使用 ----
+const borrow = async (quantity) => {
+  const { id } = await createReservation(db, { uid: "u1", stationId: "s1", items: cups(quantity), now: T0 });
+  await redeemReservation(db, { staffUid: "staff", id, now: minutes(1) });
+  return id;
+};
+const advance = (id, to, extra = {}) => advanceReturn(db, { staffUid: "staff", id, to, ...extra });
+
+test("歸還流程：只有變成可再使用時才加回庫存，並更新總數與狀態", async () => {
+  const id = await borrow(5);
+  assert.deepEqual(await stock(), { cups: 0, total: 50, status: "WARNING" });
+  for (const to of ["RETURNED", "WASHING"]) {
+    await advance(id, to);
+    assert.equal(await status(id), to);
+    assert.equal((await stock()).cups, 0, `${to} 還不能借，不能算進庫存`);
+  }
+  await advance(id, "AVAILABLE");
+  assert.deepEqual(await stock(), { cups: 5, total: 55, status: "STABLE" });
+  const record = await db.doc(`requests/${id}`).get();
+  for (const step of ["returned", "washing", "available"]) {
+    assert.equal(record.get(`${step}By`), "staff");
+    assert.ok(record.get(`${step}At`));
+  }
+});
+
+test("只有據點人員能改狀態", async () => {
+  const id = await borrow(2);
+  for (const to of ["RETURNED", "WASHING", "AVAILABLE"]) {
+    for (const staffUid of ["u1", "nobody"]) await fails(advance(id, to, { staffUid }), 403, /據點人員/);
+    await advance(id, to);
+  }
+  assert.equal((await stock()).cups, 5);
+});
+
+test("不能跳過、倒退或重複，還沒領取的也不能歸還", async () => {
+  const pending = await createReservation(db, { uid: "u2", stationId: "s1", items: cups(1), now: T0 });
+  await fails(advance(pending.id, "RETURNED"), 409, /尚未領取/);
+  const id = await borrow(2);
+  await fails(advance(id, "WASHING"), 409, /已領取.*清洗中/);
+  await fails(advance(id, "AVAILABLE"), 409, /已領取/);
+  await advance(id, "RETURNED");
+  await fails(advance(id, "RETURNED"), 409, /已歸還/);
+  await advance(id, "WASHING");
+  await fails(advance(id, "RETURNED"), 409, /清洗中/);
+  await advance(id, "AVAILABLE");
+  await fails(advance(id, "AVAILABLE"), 409, /可再使用/);
+  await fails(redeemReservation(db, { staffUid: "staff", id, now: minutes(2) }), 409, /已經核銷/);
+  await fails(cancelReservation(db, { uid: "u1", id }), 409, /已經結束/);
+  assert.equal((await stock()).cups, 4);
+});
+
+test("5 人同時按清洗完成，庫存只加一次", async () => {
+  const id = await borrow(3);
+  await advance(id, "RETURNED");
+  await advance(id, "WASHING");
+  const results = await Promise.allSettled(Array.from({ length: 5 }, () => advance(id, "AVAILABLE")));
+  assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
+  assert.equal((await stock()).cups, 5);
+});
+
+test("少還時只加回實際歸還的數量，並記下短少", async () => {
+  const id = await borrow(3);
+  await advance(id, "RETURNED", { items: cups(2) });
+  await advance(id, "WASHING");
+  await advance(id, "AVAILABLE");
+  assert.equal((await stock()).cups, 4);
+  assert.deepEqual((await db.doc(`requests/${id}`).get()).get("missingItems"), [{ name: "循環杯", quantity: 1, unit: "個" }]);
+});
+
+test("在別的據點歸還，庫存加到歸還的據點", async () => {
+  const id = await borrow(2);
+  await advance(id, "RETURNED", { stationId: "s2" });
+  await advance(id, "WASHING");
+  await advance(id, "AVAILABLE");
+  assert.equal((await stock("s1")).cups, 3);
+  assert.equal((await stock("s2")).cups, 3);
+});
+
+test("歸還的據點被刪除時擋下，改選據點後可以完成", async () => {
+  const id = await borrow(2);
+  await advance(id, "RETURNED");
+  await advance(id, "WASHING");
+  await db.doc("stations/s1").delete();
+  await fails(advance(id, "AVAILABLE"), 404, /重新選擇/);
+  assert.equal(await status(id), "WASHING");
+  await advance(id, "AVAILABLE", { stationId: "s2" });
+  assert.equal((await stock("s2")).cups, 3);
+});
+
+test("歸還的內容不合理一律拒絕", async () => {
+  const id = await borrow(2);
+  for (const items of [cups(3), cups(0), cups(-1), cups(1.5), cups("2"), [], null, [...cups(1), ...cups(1)], [{ name: "別的", quantity: 1 }], [null]]) {
+    await fails(advance(id, "RETURNED", { items }), 400, /歸還/);
+  }
+  for (const to of ["REDEEMED", "PENDING", "constructor", "", null, undefined]) await fails(advance(id, to), 400, /狀態/);
+  await fails(advance(id, "RETURNED", { stationId: "../users/u1" }), 404, /據點/);
+  await fails(advance("nope", "RETURNED"), 404, /找不到/);
+  assert.equal(await status(id), "REDEEMED");
 });
