@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main, investor-ready]
+    branches: [main] # 其他分支由 pull_request 觸發，避免同一個 commit 跑兩次
   pull_request:
 
 permissions:
@@ -36,11 +36,17 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm test:emulator
 
+  # 包含斷線重連：找不到 Emulator 時會失敗，不會略過
   robot-tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
       - uses: actions/setup-python@v5
         with: { python-version: "3.11" }
-      - run: pip install firebase-admin
-      - run: python -m unittest discover -s script/tests # 需要 Emulator 的測試會自動略過
+      - run: pip install firebase-admin==7.4.0
+      - run: pnpm test:robot
