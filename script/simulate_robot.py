@@ -18,8 +18,8 @@ if not os.environ["FIREBASE_DATABASE_EMULATOR_HOST"].startswith(("127.0.0.1:", "
 import firebase_admin
 from firebase_admin import db
 
-from robot_guard import CommandGate, MotionController
-from robot_link import RobotLink
+from robot_guard import CommandGate, MotionController, load_limits
+from robot_link import HTTP_TIMEOUT_S, RobotLink
 
 DATABASE_URL = "https://demo-srs-default-rtdb.firebaseio.com"
 SIGNALS = {
@@ -42,19 +42,21 @@ class PrintBoard:
 
 def main():
     log = lambda msg: print(time.strftime("[%H:%M:%S]"), msg)
-    firebase_admin.initialize_app(options={"databaseURL": DATABASE_URL})
-    motion = MotionController(PrintBoard(), log=log)
+    firebase_admin.initialize_app(options={"databaseURL": DATABASE_URL, "httpTimeout": HTTP_TIMEOUT_S})
+    limits = load_limits(os.environ)
+    motion = MotionController(
+        PrintBoard(), log=log, operator_timeout_s=limits["operator_timeout_s"], max_travel_cm=limits["max_travel_cm"])
+
+    def auto():
+        for signal in ("Cmd_DetectObject", "Cmd_Take", "Cmd_Gripper", "Cmd_Rotate"):
+            motion.fire(signal)
+            motion.wait(1)
+        motion.fire("Cmd_Move", Set_MoveDist=8)
+        motion.wait(1)
 
     def work():
         while True:
-            for signal in ("Cmd_DetectObject", "Cmd_Take", "Cmd_Gripper", "Cmd_Rotate", "Cmd_Move"):
-                motion.fire(signal)
-                motion.wait(1)
-
-    def auto():
-        for signal in ("Cmd_DetectObject", "Cmd_Take", "Cmd_Gripper", "Cmd_Rotate", "Cmd_Move"):
-            motion.fire(signal)
-            motion.wait(1)
+            auto()
 
     def execute(action, dist):
         if action == "MOVE":
@@ -72,7 +74,7 @@ def main():
         if isinstance(data, dict) and data.get("cmd") == "B" and data.get("src") == "web":
             bridge.update({"cmd": "C", "src": "local"})
 
-    link = RobotLink(motion, CommandGate(max_move_cm=30), execute, log=log, simulated=True)
+    link = RobotLink(motion, CommandGate(limits["max_move_cm"]), execute, log=log, simulated=True)
     link.start()
     link.listen_forever("command_bridge", handshake)
     bridge.update({"cmd": "A", "src": "local"})

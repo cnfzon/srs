@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { assertFails, assertSucceeds, initializeTestEnvironment } from "@firebase/rules-unit-testing";
 import { collection, deleteDoc, doc, getDoc, getDocs, query, setDoc, updateDoc, where } from "firebase/firestore";
-import { get, ref, remove, set, update } from "firebase/database";
+import { get, ref, remove, serverTimestamp, set, update } from "firebase/database";
 
 let env;
 const file = (name) => readFileSync(new URL(`../${name}`, import.meta.url), "utf8");
@@ -44,6 +44,7 @@ describe("誰能控制機器人", () => {
       await assertFails(get(ref(db, "command_bridge")));
       await assertFails(set(ref(db, "command_bridge/action_cmd"), move(uid ?? "x")));
       await assertFails(set(ref(db, "command_bridge/estop_cmd"), { id: "e", ts: Date.now(), uid: uid ?? "x" }));
+      await assertFails(set(ref(db, "command_bridge/operator_heartbeat"), { uid: uid ?? "x", ts: serverTimestamp() }));
       await assertFails(update(ref(db, "command_bridge"), { cmd: "B", src: "web" }));
       await assertFails(set(ref(db, "command_bridge"), { cmd: "B", src: "web" }));
       await assertFails(set(ref(db, "webrtc_signaling/offer"), { type: "offer", sdp: "x" }));
@@ -71,6 +72,14 @@ describe("誰能控制機器人", () => {
     ];
     for (const extra of bad) await assertFails(set(target, move("operator", extra)));
     await assertFails(set(target, "Zm9v"));
+    await assertFails(remove(target));
+  });
+  test("操作員：心跳只能用伺服器當下的時間，不能預填未來或冒名", async () => {
+    const target = ref(rtdb("operator"), "command_bridge/operator_heartbeat");
+    await assertSucceeds(set(target, { uid: "operator", ts: serverTimestamp() }));
+    for (const bad of [{ ts: Date.now() + 60_000 }, { ts: 1 }, { uid: "someone" }, { extra: 1 }]) {
+      await assertFails(set(target, { uid: "operator", ts: serverTimestamp(), ...bad }));
+    }
     await assertFails(remove(target));
   });
   test("操作員：不能偽造機器人的狀態", async () => {

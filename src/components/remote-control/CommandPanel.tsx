@@ -91,6 +91,9 @@ export const CommandPanel: React.FC<Props> = ({ linkStatus, disabled, maxMoveCm,
           執行 Work
         </button>
       </div>
+      <p className="text-xs text-slate-400">
+        Auto 與 Work 執行時請保持這個頁面開啟。機器人幾秒內收不到這個頁面的連線，就會自動停下並鎖定，必須到現場解除。
+      </p>
     </div>
   );
 };

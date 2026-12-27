@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { onValue, push, ref, remove, set, update } from "firebase/database";
+import { onValue, push, ref, remove, serverTimestamp, set, update } from "firebase/database";
 import { rtdb } from "@/lib/firebase";
 import type {
   EstopStatus, LinkStatus, RawSensorData, RobotAction, RobotState, TelemetryData,
@@ -9,6 +9,8 @@ import type {
 const HEARTBEAT_TIMEOUT_MS = 5000;
 /** 急停送出後，超過這個時間沒收到確認就警告 */
 const ESTOP_CONFIRM_MS = 3000;
+/** 操作端心跳。機器人收不到時會停下 AUTO／WORK 並鎖定 */
+const OPERATOR_HEARTBEAT_MS = 1000;
 export const MAX_MOVE_CM = 30;
 
 const newId = () => push(ref(rtdb)).key as string;
@@ -71,6 +73,16 @@ export function useRemoteControl(uid: string) {
       () => setMessage("無法讀取機器人狀態，請確認你仍在操作員名單中")
     );
   }, []);
+
+  // 這個頁面開著且連線正常時才送心跳，關掉頁面或斷網就會停
+  useEffect(() => {
+    if (!browserOnline) return;
+    const beat = () =>
+      set(ref(rtdb, "command_bridge/operator_heartbeat"), { uid, ts: serverTimestamp() }).catch(() => {});
+    beat();
+    const timer = setInterval(beat, OPERATOR_HEARTBEAT_MS);
+    return () => clearInterval(timer);
+  }, [uid, browserOnline]);
 
   // 所有「已連線」「即時」的判斷都以心跳為準，資料庫裡的舊資料不算
   const serverNow = now + clockOffset.current;

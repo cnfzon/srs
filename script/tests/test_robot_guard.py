@@ -3,14 +3,14 @@ import ast
 import math
 import pathlib
 import sys
-import threading
+import tempfile
 import time
 import unittest
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPT_DIR))
 
-from robot_guard import ESTOP_SIGNAL, CommandGate, Halted, MotionController
+from robot_guard import ESTOP_SIGNAL, CommandGate, Halted, MotionController, load_limits
 
 NOW = 1_800_000_000_000
 
@@ -95,12 +95,102 @@ class MotionControllerTest(unittest.TestCase):
         self.assertFalse(self.motion.run_sequence("AUTO", lambda: self.fail("不應該執行")))
 
 
+class LimitsTest(unittest.TestCase):
+    def test_defaults_and_overrides(self):
+        self.assertEqual(load_limits({}), {"max_move_cm": 30, "operator_timeout_s": 3, "max_travel_cm": 100})
+        self.assertEqual(load_limits({"OPERATOR_TIMEOUT_S": "2.5", "MAX_MOVE_CM": ""})["operator_timeout_s"], 2.5)
+
+    def test_rejects_values_that_would_disable_the_protection(self):
+        for env in ({"OPERATOR_TIMEOUT_S": "9999"}, {"OPERATOR_TIMEOUT_S": "0"}, {"MAX_TRAVEL_CM": "inf"},
+                    {"MAX_TRAVEL_CM": "nan"}, {"MAX_MOVE_CM": "-5"}, {"MAX_MOVE_CM": "三十"}):
+            with self.assertRaises(ValueError, msg=env):
+                load_limits(env)
+
+
+class TravelLimitTest(unittest.TestCase):
+    def setUp(self):
+        self.board = FakeBoard()
+        self.motion = MotionController(self.board, pulse_s=0.01, max_travel_cm=100)
+
+    def test_latches_before_exceeding_the_limit(self):
+        for _ in range(3):
+            self.motion.fire("Cmd_Move", Set_MoveDist=30)
+        with self.assertRaises(Halted):
+            self.motion.fire("Cmd_Move", Set_MoveDist=30)
+        self.assertEqual(self.board.triggers().count("Cmd_Move"), 3, "超過上限的那次不能送出")
+        self.assertEqual((self.motion.halted, self.motion.halt_reason), (True, "MOVE_LIMIT"))
+        self.assertIs(self.board.values[ESTOP_SIGNAL], True)
+        self.motion.release()
+        self.assertEqual(self.motion.travel_cm, 0)
+        self.motion.fire("Cmd_Move", Set_MoveDist=30)
+
+    def test_counts_the_larger_interpretation(self):
+        self.motion.fire("Cmd_Move", Set_MoveDist=20)   # 相對 20、絕對 20
+        self.motion.fire("Cmd_Move", Set_MoveDist=-20)  # 相對 20、絕對座標則是 40
+        self.assertEqual(self.motion.travel_cm, 60)
+
+    def test_nan_is_blocked(self):
+        with self.assertRaises(Halted):
+            self.motion.fire("Cmd_Move", Set_MoveDist=math.nan)
+
+
+class OperatorHeartbeatTest(unittest.TestCase):
+    def setUp(self):
+        self.board = FakeBoard()
+        self.motion = MotionController(self.board, operator_timeout_s=0.3)
+
+    def test_only_fresh_heartbeats_count(self):
+        self.assertFalse(self.motion.operator_alive)
+        for sent in (NOW - 400, NOW + 10_000, None, "x", True):  # 過期、未來、格式錯誤
+            self.assertFalse(self.motion.operator_seen(sent, NOW))
+        self.assertFalse(self.motion.operator_seen(NOW, None), "對時前不能算數")
+        self.assertTrue(self.motion.operator_seen(NOW, NOW + 50))
+        self.assertTrue(self.motion.operator_alive)
+        self.assertFalse(self.motion.operator_seen(NOW, NOW + 60), "重連後重送的同一筆不能算數")
+        time.sleep(0.35)
+        self.assertFalse(self.motion.operator_alive)
+
+    def test_sequence_needs_operator_but_does_not_latch(self):
+        self.assertFalse(self.motion.run_sequence("WORK", lambda: self.fail("不應該執行")))
+        self.assertFalse(self.motion.halted)
+
+    def test_idle_robot_is_not_latched(self):
+        self.motion.operator_seen(NOW, NOW)
+        self.assertTrue(self.motion.run_sequence("AUTO", lambda: None))
+        time.sleep(0.6)
+        self.assertFalse(self.motion.halted, "程序已經結束，操作員離開不需要鎖定")
+
+
+class LatchFileTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = pathlib.Path(folder.name) / "latch"
+
+    def boot(self):
+        return MotionController(FakeBoard(), latch_path=self.path)
+
+    def test_restart_without_network_stays_latched_until_released(self):
+        self.assertFalse(self.boot().halted)
+        self.boot().halt(reason="LINK_LOST")
+        rebooted = self.boot()
+        self.assertEqual((rebooted.halted, rebooted.halt_reason), (True, "LINK_LOST"))
+        rebooted.halt("e1")
+        self.assertEqual(rebooted.halt_reason, "LINK_LOST", "保留最初的原因")
+        self.assertTrue(rebooted.release())
+        self.assertFalse(self.boot().halted)
+
+    def test_damaged_file_still_latches(self):
+        self.path.write_text("", encoding="utf-8")
+        self.assertTrue(self.boot().halted)
+
+
 class RealSequenceTest(unittest.TestCase):
     """直接載入 receive_data.py 裡真正的 AUTO／WORK 函式來測，不是另外寫一份。"""
 
     NAMES = {"move_to", "pick_and_place", "auto_sequence", "cmd_auto", "work_sequence", "cmd_work"}
 
-    def load(self, target_cx, detected=1):
+    def load(self, target_cx, detected=1, operator_timeout_s=60, max_travel_cm=1000):
         board, scale = FakeBoard(), 0.02
 
         class FastMotion(MotionController):
@@ -110,7 +200,8 @@ class RealSequenceTest(unittest.TestCase):
         class FastTime:
             time = staticmethod(lambda: time.time() / scale)
 
-        motion = FastMotion(board, pulse_s=0.001)
+        motion = FastMotion(board, pulse_s=0.001, operator_timeout_s=operator_timeout_s, max_travel_cm=max_travel_cm)
+        motion.operator_seen(NOW, NOW)
         env = {
             "motion": motion, "time": FastTime, "math": math, "log_msg": lambda m: None,
             "global_detected_count": detected, "global_target_cx": target_cx,
@@ -149,6 +240,36 @@ class RealSequenceTest(unittest.TestCase):
     def test_estop_interrupts_auto(self):
         env, motion, board = self.load(target_cx=320)
         self.assert_halts("AUTO", env["cmd_auto"], motion, board, 0.05)
+
+    def assert_stops_by_itself(self, name, motion, board, reason):
+        deadline = time.time() + 5
+        while not motion.halted and time.time() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(motion.halt_reason, reason)
+        before = len(board.triggers())
+        self.assertGreater(before, 0, "停下前應該已經有動作")
+        motion.operator_seen(NOW + 60_000, NOW + 60_000)  # 連線恢復
+        time.sleep(0.5)
+        self.assertEqual(len(board.triggers()), before, "連線恢復也不能自己繼續")
+        self.assertFalse(motion.is_running(name))
+        self.assertTrue(motion.halted)
+        self.assertIs(board.values[ESTOP_SIGNAL], True)
+
+    def test_lost_operator_stops_and_latches_work(self):
+        env, motion, board = self.load(target_cx=500, operator_timeout_s=0.3)
+        self.assertTrue(env["cmd_work"]())
+        self.assert_stops_by_itself("WORK", motion, board, "LINK_LOST")
+
+    def test_lost_operator_stops_and_latches_auto(self):
+        env, motion, board = self.load(target_cx=320, operator_timeout_s=0.1)
+        self.assertTrue(env["cmd_auto"]())
+        self.assert_stops_by_itself("AUTO", motion, board, "LINK_LOST")
+
+    def test_travel_limit_stops_and_latches_work(self):
+        env, motion, board = self.load(target_cx=500, max_travel_cm=100)
+        self.assertTrue(env["cmd_work"]())
+        self.assert_stops_by_itself("WORK", motion, board, "MOVE_LIMIT")
+        self.assertLessEqual(motion.travel_cm, 100)
 
     def test_auto_runs_to_completion_without_estop(self):
         env, motion, board = self.load(target_cx=320)

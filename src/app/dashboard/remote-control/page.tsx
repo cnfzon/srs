@@ -46,8 +46,9 @@ function RemoteControlConsole({ uid }: { uid: string }) {
             <LiveCamera stream={stream} simulated={simulated} />
             <TelemetryOverlay telemetry={telemetry} />
           </div>
-          <div className="grid grid-cols-3 gap-4">
-            <StatCard label="機器人狀態" value={!robot ? '離線' : robot.estop_latched ? '急停鎖定' : sequence} />
+          <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
+            <StatCard label="機器人狀態" value={!robot ? '離線' : robot.estop_latched ? '已鎖定' : sequence} />
+            <StatCard label="累積移動（到上限會鎖定）" value={robot ? `${robot.travel_cm} / ${robot.max_travel_cm} cm` : '—'} />
             <StatCard label="目標座標 (X, Y, 深度)" value={telemetry ? `(${telemetry.x}, ${telemetry.y}, ${telemetry.z})` : '—'} />
             <StatCard label="偵測數量" value={telemetry ? String(telemetry.count) : '—'} />
           </div>
@@ -61,7 +62,7 @@ function RemoteControlConsole({ uid }: { uid: string }) {
             onAction={sendAction}
           />
           {message && <p role="alert" className="text-sm font-bold text-red-400">{message}</p>}
-          <EmergencyStop status={estopStatus} onStop={sendEstop} />
+          <EmergencyStop status={estopStatus} reason={robot?.halt_reason} onStop={sendEstop} />
         </div>
       </div>
     </>

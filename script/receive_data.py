@@ -11,6 +11,7 @@ import av
 import json
 import base64
 import os
+import pathlib
 
 # 硬體與神經網路模組
 from ultralytics import YOLO
@@ -24,11 +25,11 @@ from dotenv import load_dotenv
 from firebase_admin import credentials, db
 from aiortc import RTCPeerConnection, RTCSessionDescription, VideoStreamTrack, RTCConfiguration, RTCIceServer
 
-from robot_guard import CommandGate, Halted, MotionController
-from robot_link import RobotLink
+from robot_guard import CommandGate, Halted, MotionController, load_limits
+from robot_link import HTTP_TIMEOUT_S, RobotLink
 
-
-load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
+SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
+load_dotenv(SCRIPT_DIR / ".env")
 
 
 def require_env(name):
@@ -61,8 +62,16 @@ print(f"正在嘗試連線到 VMX-pi ({ROBOT_IP})...")
 NetworkTables.initialize(server=ROBOT_IP)
 sd = NetworkTables.getTable("SmartDashboard")
 
-# 所有動作訊號都經過 motion，急停鎖定後就送不出去
-motion = MotionController(sd, log=log_msg)
+try:
+    limits = load_limits(os.environ)
+except ValueError as e:
+    sys.exit(f"script/.env 設定錯誤：{e}")
+
+# 所有動作訊號都經過 motion，鎖定後就送不出去
+motion = MotionController(
+    sd, log=log_msg, operator_timeout_s=limits["operator_timeout_s"],
+    max_travel_cm=limits["max_travel_cm"], latch_path=SCRIPT_DIR / ".estop-latch",
+)
 
 # ==========================================
 # 2. 初始化 Firebase 與 WebRTC
@@ -73,7 +82,7 @@ FIREBASE_DB_URL = require_env("FIREBASE_DATABASE_URL")
 print("初始化 Firebase...")
 try:
     cred = credentials.Certificate(FIREBASE_CRED_PATH)
-    firebase_admin.initialize_app(cred, {'databaseURL': FIREBASE_DB_URL})
+    firebase_admin.initialize_app(cred, {'databaseURL': FIREBASE_DB_URL, 'httpTimeout': HTTP_TIMEOUT_S})
     webrtc_ref = db.reference('webrtc_signaling')
     command_bridge_ref = db.reference('command_bridge')
     print("✅ Firebase 初始化成功！")
@@ -363,7 +372,7 @@ def local_action(label, signal, **settings):
         motion.fire(signal, **settings)
         log_msg(f"NT: {label}")
     except Halted:
-        log_msg("E-STOP: 急停鎖定中，請先解除")
+        log_msg("E-STOP: 鎖定中，請先在現場解除")
 
 def cmd_detect(): local_action("Triggered Detect Object", "Cmd_DetectObject")
 def cmd_standby(): local_action("Triggered Standby", "Cmd_StandbyRotate")
@@ -418,7 +427,7 @@ def work_sequence():
     global global_robot_pos
     log_msg("WORK: 開始執行全自動連續夾取程序 (三段變速版)...")
 
-    while True:  # 由急停中止：motion.wait 與 motion.fire 會丟出 Halted
+    while True:  # 由鎖定中止（急停、斷線、移動上限）：motion.wait 與 motion.fire 會丟出 Halted
         log_msg("WORK: 啟動新一輪辨識任務...")
         motion.fire("Cmd_DetectObject")
         motion.wait(1.0)
@@ -497,7 +506,7 @@ ui_elements = [btn_detect, btn_standby, btn_take, toggle_rotate, btn_rotate,
                btn_estop, btn_release]
 
 # 介面建好後才開始接收遠端指令
-link = RobotLink(motion, CommandGate(max_move_cm=os.environ.get("MAX_MOVE_CM", "30")), execute_remote, log=log_msg)
+link = RobotLink(motion, CommandGate(max_move_cm=limits["max_move_cm"]), execute_remote, log=log_msg)
 try:
     link.start()
     link.listen_forever("command_bridge", handle_handshake)

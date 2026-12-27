@@ -12,6 +12,7 @@
     "emulators": "node scripts/emulators.mjs start",
     "demo": "node scripts/demo.mjs",
     "test:emulator": "node scripts/emulators.mjs test",
+    "test:robot": "node scripts/emulators.mjs robot",
     "test:run": "node --experimental-strip-types --test tests/*.test.mjs"
   },
   "dependencies": {

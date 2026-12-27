@@ -1,10 +1,18 @@
 import React from 'react';
-import type { EstopStatus } from '@/types/remote-control';
+import type { EstopStatus, HaltReason } from '@/types/remote-control';
 
 interface Props {
   status: EstopStatus;
+  /** 機器人回報的鎖定原因 */
+  reason?: HaltReason;
   onStop: () => void;
 }
+
+const REASON: Record<HaltReason, string> = {
+  ESTOP: '有人按下急停。',
+  LINK_LOST: '機器人收不到操作端的連線，已自動停下。',
+  MOVE_LIMIT: '累積移動距離達到上限，已自動停下。',
+};
 
 const VIEW: Record<EstopStatus, { label: string; note: string; className: string }> = {
   READY: {
@@ -29,7 +37,7 @@ const VIEW: Record<EstopStatus, { label: string; note: string; className: string
   },
 };
 
-export const EmergencyStop: React.FC<Props> = ({ status, onStop }) => {
+export const EmergencyStop: React.FC<Props> = ({ status, reason, onStop }) => {
   const view = VIEW[status];
   return (
     <div className="space-y-2">
@@ -40,7 +48,12 @@ export const EmergencyStop: React.FC<Props> = ({ status, onStop }) => {
       >
         {view.label}
       </button>
-      {view.note && <p role="alert" className="text-sm font-bold text-amber-300">{view.note}</p>}
+      {view.note && (
+        <p role="alert" className="text-sm font-bold text-amber-300">
+          {status === 'STOPPED' && reason && REASON[reason]}
+          {view.note}
+        </p>
+      )}
       <p className="text-xs text-slate-400">
         這是透過網路傳送的軟體急停，會受連線影響，不能取代機器人上的實體急停裝置。
       </p>

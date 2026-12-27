@@ -56,6 +56,8 @@ flowchart LR
 
 安全規則在 [firestore.rules](firestore.rules) 與 [database.rules.json](database.rules.json)。庫存與預約只能由伺服器端 API 修改；機器人只接受操作員名單中的帳號。
 
+機器人在三種情況下會自動停下並鎖定，必須由現場人員解除：有人按下急停；AUTO 或 WORK 執行中，超過 3 秒收不到操作員頁面的連線；累積移動距離達到 100 公分。秒數與距離在 [script/.env.example](script/.env.example) 設定，**目前是保守的預設值，待實機確認**。
+
 > 網頁上的緊急停止是透過網路傳送的軟體急停，**不能取代機器人上的實體急停裝置**。
 
 ## 在自己的電腦上執行
@@ -87,7 +89,7 @@ pnpm demo        # 第二個視窗：建立假資料並啟動網站
 需要指定的硬體與模型檔，兩者都不在這個 repo。設定欄位見 [script/.env.example](script/.env.example)，主程式是 [script/receive_data.py](script/receive_data.py)。沒有硬體時可以執行模擬器：
 
 ```bash
-pip install firebase-admin
+pip install firebase-admin==7.4.0
 python script/simulate_robot.py   # 需要先執行 pnpm emulators
 ```
 
@@ -98,7 +100,7 @@ pnpm typecheck
 pnpm lint
 pnpm build            # 需要 .env.local，或設定 NEXT_PUBLIC_USE_EMULATORS=true
 pnpm test:emulator    # 安全規則與預約流程
-python -m unittest discover -s script/tests   # 機器人安全邏輯
+pnpm test:robot       # 機器人安全邏輯與斷線測試，需要先 pip install firebase-admin==7.4.0
 ```
 
 ## 資料

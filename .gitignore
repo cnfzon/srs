@@ -46,3 +46,6 @@ __pycache__/
 # firebase emulator
 *-debug.log
 .firebase/
+
+# robot: 本機的鎖定紀錄
+script/.estop-latch
