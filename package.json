@@ -9,9 +9,9 @@
     "start": "next start",
     "lint": "eslint src tests scripts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "emulators": "pnpm dlx firebase-tools@14.10.1 emulators:start --project demo-srs",
+    "emulators": "node scripts/emulators.mjs start",
     "demo": "node scripts/demo.mjs",
-    "test:emulator": "pnpm dlx firebase-tools@14.10.1 emulators:exec --project demo-srs \"pnpm test:run\"",
+    "test:emulator": "node scripts/emulators.mjs test",
     "test:run": "node --experimental-strip-types --test tests/*.test.mjs"
   },
   "dependencies": {
