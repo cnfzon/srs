@@ -149,6 +149,10 @@ class RobotLinkTest(unittest.TestCase):
         link.start()
         return board, motion
 
+    def robot_state(self):
+        """機器人回報的狀態。值是空的欄位不會存進資料庫，所以要用 get 讀。"""
+        return self.cloud.get("robot_state") or {}
+
     def until(self, check, timeout=15):
         deadline = time.time() + timeout
         while time.time() < deadline:
@@ -200,7 +204,7 @@ class RobotLinkTest(unittest.TestCase):
         self.assertEqual(board.triggers(), ["Cmd_Move"], "重新連線不能重做上一筆指令")
 
         # 4. 機器人回報確認；鎖定期間拒絕新指令
-        self.assertTrue(self.until(lambda: self.cloud.get("robot_state")["estop_ack_id"] == "e1"))
+        self.assertTrue(self.until(lambda: self.robot_state().get("estop_ack_id") == "e1"))
         self.cloud.send("blocked")
         time.sleep(1)
         self.assertEqual(board.triggers(), ["Cmd_Move"])
@@ -222,7 +226,7 @@ class RobotLinkTest(unittest.TestCase):
         # 恢復連線：重新收得到心跳並回報原因，但不能自己解除
         self.proxy.restore()
         self.assertTrue(self.until(lambda: motion.operator_alive, 20), "默默斷網後監聽必須自己重連")
-        self.assertTrue(self.until(lambda: (self.cloud.get("robot_state") or {}).get("halt_reason") == "LINK_LOST"))
+        self.assertTrue(self.until(lambda: self.robot_state().get("halt_reason") == "LINK_LOST"))
         self.assertTrue(motion.halted)
 
         # 現場解除後，指令與急停都要恢復正常
