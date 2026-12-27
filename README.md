@@ -8,6 +8,7 @@
 |---|---|
 | 一頁產品說明 | [docs/PRODUCT_BRIEF.md](docs/PRODUCT_BRIEF.md) |
 | 3 分鐘展示步驟 | [docs/DEMO.md](docs/DEMO.md) |
+| 正式上線與退回步驟 | [docs/GO_LIVE.md](docs/GO_LIVE.md) |
 
 ## 解決什麼問題
 
