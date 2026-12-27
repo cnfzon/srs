@@ -53,30 +53,57 @@ function isHolding(request: DocumentSnapshot): boolean {
   return request.get("status") === "PENDING" && request.get("holdUntil") instanceof Timestamp;
 }
 
-/** 結束一筆未領取的預約並歸還庫存 */
-async function giveBack(tx: Transaction, db: Firestore, request: DocumentSnapshot, status: "EXPIRED" | "CANCELLED") {
-  const stationRef = db.collection("stations").doc(request.get("stationId"));
+/** 結束未領取的預約並歸還庫存。這些預約必須屬於同一個據點 */
+async function giveBack(tx: Transaction, db: Firestore, requests: DocumentSnapshot[], status: "EXPIRED" | "CANCELLED") {
+  const stationRef = db.collection("stations").doc(requests[0].get("stationId"));
   const station = await tx.get(stationRef);
   if (station.exists) {
-    const inventory = addStock(station.get("inventory") ?? [], request.get("items") as StockItem[]);
+    const inventory = requests.reduce(
+      (stock, request) => addStock(stock, request.get("items") as StockItem[]),
+      (station.get("inventory") ?? []) as StockItem[]
+    );
     tx.update(stationRef, { inventory, ...summarize(inventory), updatedAt: FieldValue.serverTimestamp() });
   }
-  tx.update(request.ref, { status, holdUntil: FieldValue.delete(), closedAt: FieldValue.serverTimestamp() });
+  for (const { ref } of requests) {
+    tx.update(ref, { status, holdUntil: FieldValue.delete(), closedAt: FieldValue.serverTimestamp() });
+  }
 }
 
+const RELEASE_BATCH = 50;
+
+/** 釋放過期的預約。同一個據點合併成一個 transaction，避免互相搶鎖 */
 export async function releaseExpired(db: Firestore, now = new Date()): Promise<number> {
-  const due = await db.collection("requests").where("holdUntil", "<=", Timestamp.fromDate(now)).limit(50).get();
-  const released = await Promise.all(
-    due.docs.map(({ ref }) =>
+  const due = await db.collection("requests").where("holdUntil", "<=", Timestamp.fromDate(now)).limit(RELEASE_BATCH).get();
+  const byStation = new Map<string, DocumentReference[]>();
+  for (const request of due.docs) {
+    const stationId = request.get("stationId");
+    byStation.set(stationId, [...(byStation.get(stationId) ?? []), request.ref]);
+  }
+  const results = await Promise.allSettled(
+    [...byStation.values()].map((refs) =>
       db.runTransaction(async (tx) => {
-        const request = await tx.get(ref);
-        if (!isHolding(request)) return false; // 已被其他人處理
-        await giveBack(tx, db, request, "EXPIRED");
-        return true;
+        const holding = (await tx.getAll(...refs)).filter(isHolding); // 其他的已被處理
+        if (holding.length > 0) await giveBack(tx, db, holding, "EXPIRED");
+        return holding.length;
       })
     )
   );
-  return released.filter(Boolean).length;
+  let released = 0;
+  for (const result of results) {
+    if (result.status === "fulfilled") released += result.value;
+    else console.error("釋放過期預約失敗，下次會再試:", result.reason); // 不能因此擋住新的預約
+  }
+  return released;
+}
+
+/** 給排程用：一次清完所有過期的預約，不受單批數量限制 */
+export async function releaseAllExpired(db: Firestore, now = new Date()): Promise<number> {
+  let total = 0;
+  for (;;) {
+    const released = await releaseExpired(db, now);
+    total += released;
+    if (released < RELEASE_BATCH) return total;
+  }
 }
 
 export async function createReservation(
@@ -127,7 +154,7 @@ export async function cancelReservation(db: Firestore, input: { uid: string; id:
     const request = await tx.get(ref);
     if (!request.exists || request.get("uid") !== input.uid) throw new ReservationError(404, "找不到這筆預約");
     if (!isHolding(request)) throw new ReservationError(409, "這筆預約已經結束");
-    await giveBack(tx, db, request, "CANCELLED");
+    await giveBack(tx, db, [request], "CANCELLED");
   });
 }
 
@@ -154,7 +181,7 @@ export async function redeemReservation(
       throw new ReservationError(409, CLOSED_REASON[request.get("status")] ?? "這筆預約無法核銷");
     }
     if ((request.get("holdUntil") as Timestamp).toMillis() <= now.getTime()) {
-      await giveBack(tx, db, request, "EXPIRED");
+      await giveBack(tx, db, [request], "EXPIRED");
       return null; // 要先讓歸還庫存寫入，再回報過期
     }
     tx.update(ref, {

@@ -4,8 +4,9 @@ import { beforeEach, test } from "node:test";
 import { initializeApp } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
 import {
-  advanceReturn, cancelReservation, createReservation, redeemReservation, releaseExpired,
+  advanceReturn, cancelReservation, createReservation, redeemReservation, releaseAllExpired, releaseExpired,
 } from "../src/lib/server/reservations.ts";
+import { isCronRequest } from "../src/lib/server/cron.ts";
 
 process.env.FIRESTORE_EMULATOR_HOST ??= "127.0.0.1:8080";
 const PROJECT = "demo-srs-reservations";
@@ -68,6 +69,34 @@ test("過期釋放：30 分鐘前不還，之後還一次且只還一次", async
   await Promise.all([releaseExpired(db, minutes(30)), releaseExpired(db, minutes(30)), releaseExpired(db, minutes(30))]);
   assert.deepEqual(await stock(), { cups: 5, total: 55, status: "STABLE" });
   assert.equal(await status(id), "EXPIRED");
+});
+
+test("定時釋放：一次清完超過單批數量的過期預約，未到期的不動", async () => {
+  const batch = db.batch();
+  const add = (id, quantity, holdUntil) =>
+    batch.set(db.doc(`requests/${id}`), {
+      uid: id, stationId: id.startsWith("late") ? "s1" : "s2", status: "PENDING", holdUntil,
+      items: [{ name: "循環杯", quantity, unit: "個" }],
+    });
+  for (let i = 0; i < 53; i++) add(`late${i}`, 1, T0);
+  add("active", 1, minutes(60));
+  await batch.commit();
+  assert.equal(await releaseAllExpired(db, minutes(31)), 53);
+  assert.equal((await stock()).cups, 58);
+  assert.equal(await status("active"), "PENDING");
+  assert.equal(await releaseAllExpired(db, minutes(31)), 0);
+});
+
+test("定時釋放只接受正確的密鑰，沒設定密鑰時一律拒絕", () => {
+  const secret = "test-secret-0123456789";
+  const call = (authorization) => new Request("http://x", { headers: authorization ? { authorization } : {} });
+  assert.equal(isCronRequest(call(`Bearer ${secret}`), secret), true);
+  for (const bad of [undefined, "Bearer ", "Bearer wrong", secret, `Bearer ${secret}x`]) {
+    assert.equal(isCronRequest(call(bad), secret), false, bad);
+  }
+  assert.equal(isCronRequest(call("Bearer undefined"), undefined), false);
+  assert.equal(isCronRequest(call("Bearer "), ""), false);
+  assert.equal(isCronRequest(call("Bearer short"), "short"), false);
 });
 
 test("過期的預約會讓位給下一個人", async () => {
