@@ -27,6 +27,10 @@
 | **據點地圖** | **機器人遠端操作（模擬，未連接機器人）** |
 | ![據點地圖](docs/images/map.png) | ![機器人遠端操作](docs/images/remote-stopped.png) |
 
+**夾爪機構的設計模型**（靜態展示，非即時資料）
+
+![夾爪 3D 模型](docs/images/gripper.png)
+
 ## 目前進度
 
 | 狀態 | 功能 |
