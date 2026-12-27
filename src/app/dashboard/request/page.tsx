@@ -1,289 +1,284 @@
-// src/app/request/page.tsx
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
-import { QRCodeSVG } from 'qrcode.react';
-import { 
-  CheckCircle2, 
-  ClipboardList, 
-  Copy, 
-  MapPin, 
-  Clock3, 
-  Minus, 
-  Plus,
-  Loader2,
-  AlertCircle,
-  Recycle,
-  Leaf,
-  Container
+import { useEffect, useMemo, useState } from "react";
+import { QRCodeSVG } from "qrcode.react";
+import {
+  AlertCircle, CheckCircle2, ClipboardList, Clock3, Container, Copy, Loader2, MapPin, Minus, Plus, Recycle,
 } from "lucide-react";
-
-// Firestore 相關匯入
+import { collection, onSnapshot, query, where } from "firebase/firestore";
 import { db } from "@/lib/firebase";
-import { collection, addDoc, serverTimestamp } from "firebase/firestore";
+import { callApi, errorMessage } from "@/lib/api";
+import { HOLD_MINUTES, MAX_PER_ITEM, STATUS_LABEL } from "@/lib/stock";
+import type { StockItem } from "@/lib/stock";
+import { useExpiryRelease } from "@/hooks/useExpiryRelease";
+import { useSession } from "@/hooks/useSession";
 import { useStations } from "@/hooks/useStations";
-import { InventoryItem } from "@/types/station";
 
-export default function QRDispatchPage() {
-  // 1. 取得所有循環據點資料
-  const { stations, loading: stationsLoading } = useStations();
-  
-  // 2. 狀態管理
-  const [selectedStationId, setSelectedStationId] = useState<string>("");
-  const [requestItems, setRequestItems] = useState<InventoryItem[]>([]);
-  const [requestSubmitted, setRequestSubmitted] = useState(false);
-  const [transactionId, setTransactionId] = useState("");
-  const [timeRemaining, setTimeRemaining] = useState(1800); // 30分鐘效期
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [error, setError] = useState("");
+type Reservation = { id: string; stationName: string; items: StockItem[]; expireAt: number };
 
-  // 3. 當選擇據點時，初始化該據點的容器預約清單
-  const currentStation = useMemo(() => 
-    stations.find(s => s.id === selectedStationId), 
-    [stations, selectedStationId]
+/** 目前登入者的有效預約。資料來自 Firestore，重新整理後 QR Code 仍在 */
+function useMyReservation(uid: string) {
+  const [reservation, setReservation] = useState<Reservation | null | undefined>(undefined);
+  useEffect(
+    () =>
+      onSnapshot(
+        query(collection(db, "requests"), where("uid", "==", uid), where("status", "==", "PENDING")),
+        (snapshot) => {
+          const active = snapshot.docs.find((entry) => entry.get("holdUntil"));
+          setReservation(
+            active
+              ? {
+                  id: active.id,
+                  stationName: active.get("stationName"),
+                  items: active.get("items"),
+                  expireAt: active.get("holdUntil").toMillis(),
+                }
+              : null
+          );
+        },
+        () => setReservation(null)
+      ),
+    [uid]
   );
+  return reservation;
+}
 
-  useEffect(() => {
-    if (currentStation) {
-      // 初始化預約數量為 0
-      const initialItems = currentStation.inventory.map(item => ({
-        ...item,
-        selected: 0 
-      }));
-      setRequestItems(initialItems as any);
-    }
-  }, [currentStation]);
-
-  // 4. 預約憑證倒數邏輯
-  useEffect(() => {
-    if (!requestSubmitted || timeRemaining <= 0) return;
-    const timer = setInterval(() => setTimeRemaining(prev => prev - 1), 1000);
-    return () => clearInterval(timer);
-  }, [requestSubmitted, timeRemaining]);
-
-  const formatTime = (seconds: number) => {
-    const mins = Math.floor(seconds / 60);
-    const secs = seconds % 60;
-    return `${mins}:${secs.toString().padStart(2, '0')}`;
-  };
-
-  // 5. 預約數量增減控制
-  const updateQuantity = (index: number, delta: number) => {
-    const newItems = [...requestItems];
-    const item = newItems[index] as any;
-    const newCount = (item.selected || 0) + delta;
-    
-    // 確保預約數量不超過據點現有潔淨存量
-    if (newCount >= 0 && newCount <= item.quantity) {
-      item.selected = newCount;
-      setRequestItems(newItems);
-    }
-  };
-
-  // 6. 提交預約申請至 Firestore
-  const handleSubmitRequest = async () => {
-    const selectedList = requestItems.filter((item: any) => item.selected > 0);
-    if (selectedList.length === 0) {
-      setError("請至少預約一項循環容器");
-      return;
-    }
-
-    setIsSubmitting(true);
-    setError("");
-
-    try {
-      const docRef = await addDoc(collection(db, "requests"), {
-        stationId: selectedStationId,
-        stationName: currentStation?.name,
-        items: selectedList,
-        status: "PENDING",
-        type: "RESERVATION", // 標記為預約類型
-        createdAt: serverTimestamp(),
-        expireAt: new Date(Date.now() + 1800 * 1000), 
-      });
-
-      setTransactionId(docRef.id);
-      setRequestSubmitted(true);
-      setTimeRemaining(1800);
-    } catch (err) {
-      console.error("預約提交錯誤:", err);
-      setError("系統異常，請稍後再試");
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  if (stationsLoading) {
-    return (
-      <div className="flex h-[60vh] items-center justify-center">
-        <Loader2 className="h-8 w-8 animate-spin text-emerald-500" />
-      </div>
-    );
-  }
+export default function RequestPage() {
+  const { user } = useSession();
+  const reservation = useMyReservation(user.uid);
+  const [closedNotice, setClosedNotice] = useState("");
+  useExpiryRelease();
 
   return (
     <div className="mx-auto max-w-4xl space-y-8 p-4 pb-20">
-      {/* 標題區域 - 契合循環經濟主題 */}
       <div className="space-y-2">
-        <div className="flex items-center gap-2 text-emerald-400">
-          <Recycle className="h-5 w-5" />
-          <span className="text-xs font-bold uppercase tracking-widest">Container Circulation</span>
-        </div>
-        <h1 className="text-3xl font-black text-white">循環容器預約領取</h1>
-        <p className="text-slate-400">預約鄰近據點的潔淨容器，減少一次性包材使用，為環境盡一份心力。</p>
+        <h1 className="flex items-center gap-3 text-3xl font-black text-white">
+          <Recycle className="h-7 w-7 text-emerald-400" /> 循環容器預約領取
+        </h1>
+        <p className="text-slate-400">
+          預約後庫存會為你保留 {HOLD_MINUTES} 分鐘，逾時自動釋放。每人一次一筆，每個品項最多 {MAX_PER_ITEM} 個。
+        </p>
       </div>
+      {closedNotice && !reservation && (
+        <p role="status" className="rounded-2xl border border-white/10 bg-white/5 p-4 text-sm font-bold text-slate-200">{closedNotice}</p>
+      )}
+      {reservation === undefined ? (
+        <Loader2 className="mx-auto h-8 w-8 animate-spin text-emerald-500" />
+      ) : reservation ? (
+        <ReservationTicket key={reservation.id} reservation={reservation} onClosed={setClosedNotice} />
+      ) : (
+        <ReservationForm onCreated={() => setClosedNotice("這筆預約已結束（已領取、取消或逾時）。")} />
+      )}
+    </div>
+  );
+}
 
-      {!requestSubmitted ? (
-        <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
-          {/* 左側：據點與容器選擇 */}
-          <div className="space-y-6 lg:col-span-8">
-            {/* 據點選擇 */}
-            <div className="rounded-3xl border border-white/10 bg-white/5 p-6 backdrop-blur-md transition-all hover:border-emerald-500/20">
-              <label className="mb-4 flex items-center gap-2 text-sm font-bold text-slate-300">
-                <MapPin className="h-4 w-4 text-emerald-400" /> 選擇預約循環據點
-              </label>
-              <select
-                value={selectedStationId}
-                onChange={(e) => setSelectedStationId(e.target.value)}
-                className="w-full rounded-2xl border border-white/10 bg-slate-900 p-4 text-white focus:border-emerald-500 focus:outline-none"
-              >
-                <option value="" disabled>請選擇循環站點...</option>
-                {stations.map((s) => (
-                  <option key={s.id} value={s.id}>{s.name} ({s.status === 'STABLE' ? '潔淨充足' : '低量備貨'})</option>
-                ))}
-              </select>
-            </div>
+function ReservationForm({ onCreated }: { onCreated: () => void }) {
+  const { stations, loading, error: stationsError } = useStations();
+  const [stationId, setStationId] = useState("");
+  const [selected, setSelected] = useState<Record<string, number>>({});
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
 
-            {/* 容器清單 */}
-            {selectedStationId && (
-              <div className="space-y-4">
-                <h3 className="flex items-center gap-2 px-2 text-sm font-bold text-slate-300">
-                  <ClipboardList className="h-4 w-4 text-emerald-400" /> 可預約容器清單
-                </h3>
-                <div className="grid gap-3">
-                  {requestItems.map((item: any, index) => (
-                    <div key={item.name} className="flex items-center justify-between rounded-2xl border border-white/5 bg-white/5 p-4 transition-all hover:bg-emerald-500/5">
-                      <div className="flex items-center gap-3">
-                        <div className="p-2 bg-emerald-500/10 rounded-xl text-emerald-400">
-                          <Container className="h-4 w-4" />
-                        </div>
-                        <div>
-                          <p className="font-bold text-white">{item.name}</p>
-                          <p className="text-xs text-slate-500">當前潔淨量: {item.quantity} {item.unit}</p>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-4 bg-black/20 p-1 rounded-xl border border-white/5">
-                        <button 
-                          onClick={() => updateQuantity(index, -1)}
-                          className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/5 text-white hover:bg-white/10 transition-colors"
-                        >
-                          <Minus className="h-4 w-4" />
-                        </button>
-                        <span className="w-8 text-center font-mono font-bold text-emerald-400">{item.selected || 0}</span>
-                        <button 
-                          onClick={() => updateQuantity(index, 1)}
-                          className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-600 text-white hover:bg-emerald-500 transition-colors"
-                        >
-                          <Plus className="h-4 w-4" />
-                        </button>
+  const station = stations.find((candidate) => candidate.id === stationId);
+  // 庫存可能在挑選途中變少，數量以目前庫存為上限
+  const chosen = useMemo(
+    () =>
+      (station?.inventory ?? [])
+        .map((item) => ({ ...item, quantity: Math.min(selected[item.name] ?? 0, item.quantity) }))
+        .filter((item) => item.quantity > 0),
+    [station, selected]
+  );
+  const countOf = (name: string) => chosen.find((item) => item.name === name)?.quantity ?? 0;
+
+  const submit = async () => {
+    setSubmitting(true);
+    setError("");
+    try {
+      await callApi("/api/reservations", {
+        stationId,
+        items: chosen.map(({ name, quantity }) => ({ name, quantity })),
+      });
+      onCreated();
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (loading) return <Loader2 className="mx-auto h-8 w-8 animate-spin text-emerald-500" />;
+
+  return (
+    <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
+      <div className="space-y-6 lg:col-span-8">
+        <div className="rounded-3xl border border-white/10 bg-white/5 p-6">
+          <label htmlFor="station" className="mb-4 flex items-center gap-2 text-sm font-bold text-slate-300">
+            <MapPin className="h-4 w-4 text-emerald-400" /> 選擇據點
+          </label>
+          <select
+            id="station"
+            value={stationId}
+            onChange={(e) => {
+              setStationId(e.target.value);
+              setSelected({});
+            }}
+            className="w-full rounded-2xl border border-white/10 bg-slate-900 p-4 text-white focus:border-emerald-500 focus:outline-none"
+          >
+            <option value="" disabled>請選擇據點...</option>
+            {stations.map((s) => (
+              <option key={s.id} value={s.id}>{s.name}（{STATUS_LABEL[s.status]}）</option>
+            ))}
+          </select>
+          {stationsError && <p role="alert" className="mt-3 text-sm text-red-400">{stationsError}</p>}
+        </div>
+
+        {station && (
+          <div className="space-y-4">
+            <h2 className="flex items-center gap-2 px-2 text-sm font-bold text-slate-300">
+              <ClipboardList className="h-4 w-4 text-emerald-400" /> 可預約的容器
+            </h2>
+            {station.inventory.length === 0 && <p className="px-2 text-sm text-slate-500">這個據點還沒有設定容器品項。</p>}
+            <div className="grid gap-3">
+              {station.inventory.map((item) => {
+                const count = countOf(item.name);
+                const limit = Math.min(item.quantity, MAX_PER_ITEM);
+                const setCount = (next: number) => setSelected((prev) => ({ ...prev, [item.name]: next }));
+                return (
+                  <div key={item.name} className="flex items-center justify-between rounded-2xl border border-white/5 bg-white/5 p-4">
+                    <div className="flex items-center gap-3">
+                      <div className="p-2 bg-emerald-500/10 rounded-xl text-emerald-400"><Container className="h-4 w-4" /></div>
+                      <div>
+                        <p className="font-bold text-white">{item.name}</p>
+                        <p className="text-xs text-slate-500">目前可預約：{item.quantity} {item.unit}</p>
                       </div>
                     </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* 右側：預約摘要 */}
-          <div className="lg:col-span-4">
-            <div className="sticky top-8 rounded-3xl border border-emerald-500/20 bg-emerald-500/5 p-6 backdrop-blur-xl shadow-2xl">
-              <div className="flex items-center gap-2 mb-4">
-                <Leaf className="h-4 w-4 text-emerald-400" />
-                <h3 className="text-lg font-bold text-white">預約摘要</h3>
-              </div>
-              <div className="space-y-3 border-b border-white/10 pb-4">
-                {requestItems.filter((i: any) => i.selected > 0).map((item: any) => (
-                  <div key={item.name} className="flex justify-between text-sm">
-                    <span className="text-slate-400">{item.name}</span>
-                    <span className="font-mono text-white font-bold">x{item.selected}</span>
+                    <div className="flex items-center gap-4 bg-black/20 p-1 rounded-xl border border-white/5">
+                      <button type="button" aria-label={`減少 ${item.name}`} disabled={count <= 0} onClick={() => setCount(count - 1)}
+                        className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/5 text-white hover:bg-white/10 disabled:opacity-30">
+                        <Minus className="h-4 w-4" />
+                      </button>
+                      <span className="w-8 text-center font-mono font-bold text-emerald-400">{count}</span>
+                      <button type="button" aria-label={`增加 ${item.name}`} disabled={count >= limit} onClick={() => setCount(count + 1)}
+                        className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-30">
+                        <Plus className="h-4 w-4" />
+                      </button>
+                    </div>
                   </div>
-                ))}
-                {requestItems.filter((i: any) => i.selected > 0).length === 0 && (
-                  <p className="text-center text-xs text-slate-500 py-4 italic">尚未選擇預約品項</p>
-                )}
-              </div>
-              
-              {error && (
-                <div className="mt-4 flex items-center gap-2 rounded-xl bg-red-500/10 p-3 text-xs text-red-400 animate-pulse">
-                  <AlertCircle className="h-4 w-4" /> {error}
-                </div>
-              )}
-
-              <button
-                onClick={handleSubmitRequest}
-                disabled={!selectedStationId || isSubmitting}
-                className="mt-6 flex w-full items-center justify-center gap-3 rounded-2xl bg-emerald-600 py-4 font-bold text-white transition-all hover:bg-emerald-500 shadow-xl shadow-emerald-900/40 disabled:opacity-50"
-              >
-                {isSubmitting ? <Loader2 className="h-5 w-5 animate-spin" /> : "確認提交預約申請"}
-              </button>
+                );
+              })}
             </div>
           </div>
+        )}
+      </div>
+
+      <div className="lg:col-span-4">
+        <div className="sticky top-8 rounded-3xl border border-emerald-500/20 bg-emerald-500/5 p-6 shadow-2xl">
+          <h2 className="mb-4 text-lg font-bold text-white">預約內容</h2>
+          <div className="space-y-3 border-b border-white/10 pb-4">
+            {chosen.map((item) => (
+              <div key={item.name} className="flex justify-between text-sm">
+                <span className="text-slate-400">{item.name}</span>
+                <span className="font-mono text-white font-bold">x{item.quantity}</span>
+              </div>
+            ))}
+            {chosen.length === 0 && <p className="text-center text-xs text-slate-500 py-4">尚未選擇品項</p>}
+          </div>
+          {error && (
+            <p role="alert" className="mt-4 flex items-center gap-2 rounded-xl bg-red-500/10 p-3 text-xs text-red-400">
+              <AlertCircle className="h-4 w-4 shrink-0" /> {error}
+            </p>
+          )}
+          <button type="button" onClick={submit} disabled={chosen.length === 0 || submitting}
+            className="mt-6 flex w-full items-center justify-center gap-3 rounded-2xl bg-emerald-600 py-4 font-bold text-white hover:bg-emerald-500 shadow-xl shadow-emerald-900/40 disabled:opacity-50">
+            {submitting ? <Loader2 className="h-5 w-5 animate-spin" /> : "送出預約"}
+          </button>
         </div>
-      ) : (
-        /* 申請成功 - 領取憑證顯示 */
-        <div className="flex flex-col items-center justify-center space-y-8 animate-in fade-in zoom-in duration-500">
-          <div className="text-center">
-            <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-500">
-              <CheckCircle2 className="h-10 w-10" />
-            </div>
-            <h2 className="text-2xl font-black text-white">預約領取已生效</h2>
-            <p className="text-slate-400 text-sm">請向據點人員出示此代碼領取潔淨容器</p>
-          </div>
+      </div>
+    </div>
+  );
+}
 
-          <div className="relative rounded-[2.5rem] bg-white p-8 shadow-[0_0_60px_-12px_rgba(16,185,129,0.4)]">
-            <QRCodeSVG value={transactionId} size={220} level="H" />
-            <div className="absolute -bottom-3 left-1/2 -translate-x-1/2 rounded-full bg-emerald-600 px-6 py-1.5 text-[10px] font-bold text-white shadow-lg tracking-widest">
-              COLLECTION TOKEN
-            </div>
-          </div>
+function ReservationTicket({ reservation, onClosed }: { reservation: Reservation; onClosed: (notice: string) => void }) {
+  const [now, setNow] = useState(() => Date.now());
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const remaining = Math.max(0, Math.ceil((reservation.expireAt - now) / 1000));
 
-          <div className="w-full max-w-sm rounded-3xl border border-white/10 bg-white/5 p-6 backdrop-blur-md">
-            <div className="space-y-4 text-sm">
-              <div className="flex justify-between border-b border-white/5 pb-2">
-                <span className="text-slate-400">憑證編號</span>
-                <span className="font-mono font-bold text-emerald-400 uppercase">#{transactionId.slice(-8)}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-400">預約效期</span>
-                <span className="flex items-center gap-1 font-mono font-semibold text-red-400">
-                  <Clock3 className="h-3 w-3" /> {formatTime(timeRemaining)}
-                </span>
-              </div>
-            </div>
-            
-            <div className="mt-6 grid grid-cols-2 gap-3">
-              <button
-                onClick={() => {
-                  setRequestSubmitted(false);
-                  setTransactionId("");
-                }}
-                className="rounded-2xl bg-white/5 px-4 py-3 text-xs font-bold text-white hover:bg-white/10 transition-colors border border-white/5"
-              >
-                返回修改
-              </button>
-              <button
-                onClick={() => {
-                  navigator.clipboard.writeText(transactionId);
-                  alert("預約憑證已複製至剪貼簿");
-                }}
-                className="flex items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-4 py-3 text-xs font-bold text-white hover:bg-emerald-500 transition-all"
-              >
-                <Copy className="h-3 w-3" /> 複製憑證
-              </button>
-            </div>
-          </div>
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // 倒數結束就請伺服器釋放，畫面會隨資料更新自動切換
+  const expired = remaining === 0;
+  useEffect(() => {
+    if (expired) callApi("/api/reservations/release-expired").catch(() => {});
+  }, [expired]);
+
+  const cancel = async () => {
+    if (!confirm("確定要取消這筆預約嗎？")) return;
+    setBusy(true);
+    try {
+      await callApi(`/api/reservations/${reservation.id}/cancel`);
+      onClosed("預約已取消，庫存已釋放。");
+    } catch (cause) {
+      setMessage(errorMessage(cause));
+      setBusy(false);
+    }
+  };
+
+  const copy = () =>
+    navigator.clipboard.writeText(reservation.id).then(
+      () => setMessage("代碼已複製"),
+      () => setMessage("無法複製，請手動選取代碼")
+    );
+
+  return (
+    <div className="flex flex-col items-center space-y-8">
+      <div className="text-center">
+        <CheckCircle2 className="mx-auto mb-4 h-12 w-12 text-emerald-500" />
+        <h2 className="text-2xl font-black text-white">{expired ? "預約已逾時" : "預約成功，庫存已保留"}</h2>
+        <p className="text-slate-400 text-sm">
+          {expired ? "庫存正在釋放，請重新預約" : `請到「${reservation.stationName}」向據點人員出示 QR Code`}
+        </p>
+      </div>
+
+      <div className={`rounded-[2.5rem] bg-white p-8 ${expired ? "opacity-20" : ""}`} data-testid="reservation-qr">
+        <QRCodeSVG value={reservation.id} size={220} level="H" />
+      </div>
+
+      <div className="w-full max-w-sm rounded-3xl border border-white/10 bg-white/5 p-6 text-sm">
+        <ul className="space-y-1 border-b border-white/5 pb-3">
+          {reservation.items.map((item) => (
+            <li key={item.name} className="flex justify-between">
+              <span className="text-slate-300">{item.name}</span>
+              <span className="font-mono font-bold text-white">{item.quantity} {item.unit}</span>
+            </li>
+          ))}
+        </ul>
+        <div className="flex justify-between gap-4 border-b border-white/5 py-3">
+          <span className="text-slate-400 shrink-0">代碼</span>
+          <span data-testid="reservation-code" className="font-mono text-xs font-bold text-emerald-400 break-all select-all">{reservation.id}</span>
         </div>
-      )}
+        <div className="flex justify-between py-3">
+          <span className="text-slate-400">剩餘時間</span>
+          <span className="flex items-center gap-1 font-mono font-semibold text-red-400">
+            <Clock3 className="h-3 w-3" /> {Math.floor(remaining / 60)}:{String(remaining % 60).padStart(2, "0")}
+          </span>
+        </div>
+        {message && <p role="status" className="pb-3 text-xs text-slate-300">{message}</p>}
+        <div className="grid grid-cols-2 gap-3">
+          <button type="button" onClick={cancel} disabled={busy}
+            className="rounded-2xl bg-white/5 px-4 py-3 text-xs font-bold text-white hover:bg-white/10 border border-white/5 disabled:opacity-50">
+            取消預約
+          </button>
+          <button type="button" onClick={copy}
+            className="flex items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-4 py-3 text-xs font-bold text-white hover:bg-emerald-500">
+            <Copy className="h-3 w-3" /> 複製代碼
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

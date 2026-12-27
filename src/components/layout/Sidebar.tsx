@@ -4,34 +4,38 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
-  Boxes,
   ClipboardList,
   Box,
   LayoutDashboard,
   MapPin,
-  TrendingUp,
+  Gamepad2,
+  ScanLine,
   LogOut,
   Recycle,
 } from "lucide-react";
 import { auth } from "@/lib/firebase";
 import { signOut } from "firebase/auth";
+import { useSession } from "@/hooks/useSession";
 
 type NavItem = {
   href: string;
   label: string;
   icon: React.ReactNode;
+  staffOnly?: boolean;
 };
 
 const NAV_ITEMS: NavItem[] = [
-  { href: "/dashboard/inventory", label: "物資看板", icon: <LayoutDashboard className="h-5 w-5" /> },
-  { href: "/dashboard/map", label: "資源地圖", icon: <MapPin className="h-5 w-5" /> },
-  { href: "/dashboard/request", label: "QR 調度", icon: <ClipboardList className="h-5 w-5" /> },
-  { href: "/dashboard/3d-view", label: "3D 檢視", icon: <Box className="h-5 w-5" /> },
-  { href: "/dashboard/remote-control", label: "遠端操作", icon: <TrendingUp className="h-5 w-5" /> },
+  { href: "/dashboard/inventory", label: "容器庫存", icon: <LayoutDashboard className="h-5 w-5" /> },
+  { href: "/dashboard/map", label: "據點地圖", icon: <MapPin className="h-5 w-5" /> },
+  { href: "/dashboard/request", label: "預約領取", icon: <ClipboardList className="h-5 w-5" /> },
+  { href: "/dashboard/redeem", label: "核銷預約", icon: <ScanLine className="h-5 w-5" />, staffOnly: true },
+  { href: "/dashboard/3d-view", label: "夾爪 3D 模型", icon: <Box className="h-5 w-5" /> },
+  { href: "/dashboard/remote-control", label: "機器人遠端操作", icon: <Gamepad2 className="h-5 w-5" /> },
 ];
 
 export default function Sidebar() {
   const pathname = usePathname();
+  const { isStaff } = useSession();
 
   const handleSignOut = async () => {
     try {
@@ -51,14 +55,14 @@ export default function Sidebar() {
           </div>
           <div>
             <h1 className="text-xl font-black tracking-tighter text-white leading-tight">SRS</h1>
-            <p className="text-[10px] uppercase tracking-[0.2em] text-emerald-400 font-black">Resilience Ops</p>
+            <p className="text-xs text-emerald-400 font-black">智選循環回收站</p>
           </div>
         </div>
       </div>
 
       {/* 導航選單 */}
       <nav className="flex-1 space-y-1 px-3 py-4 overflow-y-auto">
-        {NAV_ITEMS.map((item) => {
+        {NAV_ITEMS.filter((item) => !item.staffOnly || isStaff).map((item) => {
           const active = pathname === item.href || pathname.startsWith(item.href + "/");
           return (
             <Link
@@ -79,7 +83,6 @@ export default function Sidebar() {
         })}
       </nav>
 
-      {/* 底部按鈕區 - 已移除緊急警報按鈕，僅保留安全登出 */}
       <div className="p-4 border-t border-white/10">
         <button
           onClick={handleSignOut}
@@ -87,7 +90,7 @@ export default function Sidebar() {
           className="w-full rounded-2xl border border-white/10 bg-white/5 py-4 px-4 text-xs font-bold text-slate-400 hover:bg-white/10 hover:text-white flex items-center justify-center gap-2 transition-all active:scale-[0.98]"
         >
           <LogOut className="h-4 w-4" />
-          安全登出
+          登出
         </button>
       </div>
     </aside>
