@@ -1,40 +1,36 @@
-// src/types/remote-control.d.ts
-
 export interface RawSensorData {
-  timestamp: string;
-  camera_coordinates?: { x: number; y: number };
   target_coordinates?: { x: number; y: number; z: number };
   total_quantity?: number;
   target_confidence?: number;
-  status: string;
+  status?: string;
 }
 
 export interface TelemetryData {
   status: string;
-  coord: string;
+  x: number;
+  y: number;
+  z: number;
   count: number;
   conf: string;
-  lastUpdate: string;
 }
 
-// 修正：對應腳本實際需要的參數 (移動距離)
-export interface ControlCommands {
-  moveDist: number; 
-  threshold: number;
-  eStop: boolean;
+/** 機器人每秒回報一次，網頁沒有權限寫入 */
+export interface RobotState {
+  heartbeat: number;
+  estop_latched: boolean;
+  estop_ack_id?: string;
+  auto_running: boolean;
+  work_running: boolean;
+  simulated: boolean;
 }
 
-// 擴充：加入腳本中所有的按鈕動作
-export type RobotAction = 
-  | 'DETECT' | 'STANDBY' | 'TAKE' 
-  | 'ROTATE_FRONT' | 'ROTATE_BACK' 
-  | 'GRAB' | 'RELEASE' 
-  | 'MOVE' | 'AUTO' | 'WORK' | 'RESET';
+export type RobotAction =
+  | "DETECT" | "STANDBY" | "TAKE"
+  | "ROTATE_FRONT" | "ROTATE_BACK"
+  | "GRAB" | "RELEASE"
+  | "MOVE" | "AUTO" | "WORK";
 
-export interface ActionPayload {
-  action: RobotAction;
-  params: {
-    dist?: number; // 傳遞移動距離參數
-  };
-  ts: number;
-}
+export type LinkStatus = "OFFLINE" | "HANDSHAKING" | "CONNECTED";
+
+/** STOPPED 只會在機器人回報已鎖定時出現 */
+export type EstopStatus = "READY" | "SENDING" | "UNCONFIRMED" | "STOPPED";

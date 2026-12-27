@@ -1,22 +1,49 @@
-// src/components/remote-control/EmergencyStop.tsx
 import React from 'react';
+import type { EstopStatus } from '@/types/remote-control';
 
 interface Props {
-  isPressed: boolean;
-  onToggle: (status: boolean) => void;
+  status: EstopStatus;
+  onStop: () => void;
 }
 
-export const EmergencyStop: React.FC<Props> = ({ isPressed, onToggle }) => {
+const VIEW: Record<EstopStatus, { label: string; note: string; className: string }> = {
+  READY: {
+    label: '緊急停止',
+    note: '',
+    className: 'bg-red-600 border-red-800 text-white hover:bg-red-500 shadow-lg shadow-red-900/40',
+  },
+  SENDING: {
+    label: '已送出，等待機器人確認…',
+    note: '機器人還沒有確認停止。',
+    className: 'bg-amber-600 border-amber-800 text-white',
+  },
+  UNCONFIRMED: {
+    label: '未收到確認，再送一次',
+    note: '機器人可能仍在動作！請立刻使用現場的實體急停裝置或切斷電源。',
+    className: 'bg-red-600 border-red-800 text-white animate-pulse',
+  },
+  STOPPED: {
+    label: '機器人已確認停止',
+    note: '必須由現場人員在機器人端按「現場解除急停」才能恢復。',
+    className: 'bg-slate-700 border-slate-900 text-slate-200',
+  },
+};
+
+export const EmergencyStop: React.FC<Props> = ({ status, onStop }) => {
+  const view = VIEW[status];
   return (
-    <button 
-      onClick={() => onToggle(!isPressed)}
-      className={`w-full py-6 rounded-xl text-2xl font-black transition-all duration-300 border-b-8 active:border-b-0 active:translate-y-1 ${
-        isPressed 
-        ? 'bg-slate-700 border-slate-900 text-slate-500 cursor-not-allowed' 
-        : 'bg-red-600 border-red-800 text-white hover:bg-red-500 shadow-lg shadow-red-900/40'
-      }`}
-    >
-      {isPressed ? 'SYSTEM HALTED' : 'EMERGENCY STOP'}
-    </button>
+    <div className="space-y-2">
+      <button
+        type="button"
+        onClick={onStop}
+        className={`w-full py-6 px-3 rounded-xl text-xl font-black transition-all duration-300 border-b-8 active:border-b-0 active:translate-y-1 ${view.className}`}
+      >
+        {view.label}
+      </button>
+      {view.note && <p role="alert" className="text-sm font-bold text-amber-300">{view.note}</p>}
+      <p className="text-xs text-slate-400">
+        這是透過網路傳送的軟體急停，會受連線影響，不能取代機器人上的實體急停裝置。
+      </p>
+    </div>
   );
 };
