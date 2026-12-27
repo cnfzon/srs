@@ -5,15 +5,13 @@ import type { FormEvent } from "react";
 import { MapContainer, Marker, Popup, TileLayer, useMap, useMapEvents } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
+import { resolveTiles } from "@/lib/mapTiles";
 import { STATUS_LABEL } from "@/lib/stock";
 import type { StockStatus } from "@/lib/stock";
 import type { Station } from "@/types/station";
 
-// 預設用不需要金鑰的 OpenStreetMap。要換成 CARTO 等需要金鑰的服務，把完整網址填進環境變數
-const CUSTOM_TILE_URL = process.env.NEXT_PUBLIC_MAP_TILE_URL;
-const TILE_URL = CUSTOM_TILE_URL || "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
-const OSM_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
-const TILE_ATTRIBUTION = process.env.NEXT_PUBLIC_MAP_TILE_ATTRIBUTION || OSM_ATTRIBUTION;
+// NEXT_PUBLIC_ 變數要寫出完整名稱，建置時才會被代入
+const TILES = resolveTiles(process.env.NEXT_PUBLIC_MAP_TILE_URL, process.env.NEXT_PUBLIC_MAP_TILE_ATTRIBUTION);
 
 const PIN_COLOR: Record<StockStatus, string> = { STABLE: "#10b981", WARNING: "#f59e0b", CRITICAL: "#ef4444" };
 
@@ -86,7 +84,7 @@ function FlyToSelected({ target }: { target?: LocatedStation["location"] }) {
 export default function MapComponent({ stations, selectedId, onAddStation, onMarkerClick }: MapProps) {
   return (
     <MapContainer center={[25.0433, 121.5348]} zoom={15} className="h-full w-full" zoomControl={false}>
-      <TileLayer url={TILE_URL} attribution={TILE_ATTRIBUTION} className={CUSTOM_TILE_URL ? "" : "map-tiles-dark"} />
+      <TileLayer url={TILES.url} attribution={TILES.attribution} className={TILES.darken ? "map-tiles-dark" : ""} />
       {onAddStation && <AddStationPopup onAddStation={onAddStation} />}
       <FlyToSelected target={stations.find((station) => station.id === selectedId)?.location} />
       {stations.map((station) => (
