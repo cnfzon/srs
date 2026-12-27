@@ -8,8 +8,9 @@ import cv2
 import threading
 import asyncio
 import av
-import json          
-import base64        
+import json
+import base64
+import os
 
 # 硬體與神經網路模組
 from ultralytics import YOLO
@@ -19,8 +20,19 @@ from networktables import NetworkTables
 
 # 網路與遠端連線模組
 import firebase_admin
+from dotenv import load_dotenv
 from firebase_admin import credentials, db
 from aiortc import RTCPeerConnection, RTCSessionDescription, VideoStreamTrack, RTCConfiguration, RTCIceServer
+
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
+
+
+def require_env(name):
+    """讀取必填的環境變數。欄位說明見 script/.env.example。"""
+    value = os.environ.get(name)
+    if not value:
+        sys.exit(f"缺少環境變數 {name}，請參考 script/.env.example")
+    return value
 
 # ==========================================
 # 0. 全域日誌與狀態系統
@@ -44,7 +56,7 @@ is_work_running = False
 # ==========================================
 # 1. 初始化 NetworkTables
 # ==========================================
-ROBOT_IP = "10.56.78.2"
+ROBOT_IP = require_env("ROBOT_IP")
 print(f"正在嘗試連線到 VMX-pi ({ROBOT_IP})...")
 NetworkTables.initialize(server=ROBOT_IP)
 sd = NetworkTables.getTable("SmartDashboard")
@@ -58,8 +70,8 @@ def reset_nt_cmd(cmd_name, delay=0.2):
 # ==========================================
 # 2. 初始化 Firebase 與 WebRTC
 # ==========================================
-FIREBASE_CRED_PATH = "serviceAccountKey.json" 
-FIREBASE_DB_URL = "https://srs-project-ed932-default-rtdb.asia-southeast1.firebasedatabase.app/"
+FIREBASE_CRED_PATH = require_env("FIREBASE_CRED_PATH")
+FIREBASE_DB_URL = require_env("FIREBASE_DATABASE_URL")
 
 print("初始化 Firebase...")
 try:
@@ -183,22 +195,25 @@ class YOLOVideoTrack(VideoStreamTrack):
 
 video_track = YOLOVideoTrack()
 
+# 沒有設定 TURN 時只用 STUN，部分網路環境可能連不上影像
+TURN_USERNAME = os.environ.get("TURN_USERNAME")
+TURN_CREDENTIAL = os.environ.get("TURN_CREDENTIAL")
+
 async def process_offer(offer_dict, loop):
     print("📥 正在處理新的 Offer...")
-    ice_servers = [
-        RTCIceServer(urls=["stun:stun.relay.metered.ca:80"]),
-        RTCIceServer(
+    ice_servers = [RTCIceServer(urls=["stun:stun.relay.metered.ca:80"])]
+    if TURN_USERNAME and TURN_CREDENTIAL:
+        ice_servers.append(RTCIceServer(
             urls=[
                 "turn:global.relay.metered.ca:80",
                 "turn:global.relay.metered.ca:80?transport=tcp",
                 "turn:global.relay.metered.ca:443",
                 "turns:global.relay.metered.ca:443?transport=tcp"
             ],
-            username="e8ac4e6038d673af988e5ea0",
-            credential="UsshpTl9q1N+3F3i"
-        )
-    ]
-    
+            username=TURN_USERNAME,
+            credential=TURN_CREDENTIAL
+        ))
+
     config = RTCConfiguration(iceServers=ice_servers)
     new_pc = RTCPeerConnection(configuration=config)
     new_pc.addTrack(video_track)
@@ -252,10 +267,10 @@ threading.Thread(target=start_async_loop, args=(loop,), daemon=True).start()
 # 3. 初始化 YOLO 模型與 OpenNI2 深度鏡頭
 # ==========================================
 print("載入 YOLOv11 模型中...")
-model = YOLO(r"D:\hackthon\project\version\verision_1\detect\runs\train\save_models\weights\best.pt") 
+model = YOLO(require_env("YOLO_WEIGHTS_PATH"))
 model.to("cuda")
 
-dll_path = r"D:\hackthon\Orbbec_OpenNI_v2.3.0.86-beta6_windows_release\OpenNI_2.3.0.86_202210111950_4c8f5aa4_beta6_windows\Win64-Release\tools\NiViewer"
+dll_path = require_env("OPENNI2_PATH")
 print("載入 OpenNI2 引擎...")
 openni2.initialize(dll_path)
 

@@ -1,0 +1,12 @@
+# 版本尚未鎖定：請在實際執行機器人的電腦上用 pip freeze 補上版本。
+# ultralytics 採 AGPL-3.0 授權，商業使用前請先確認授權條件。
+aiortc
+av
+firebase-admin
+numpy
+opencv-python
+openni
+pygame
+pynetworktables
+python-dotenv
+ultralytics
