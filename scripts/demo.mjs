@@ -19,7 +19,7 @@ console.log(`\n示範帳號（密碼都是 ${DEMO_PASSWORD}，只存在本機 Em
 for (const { email, displayName } of DEMO_ACCOUNTS) console.log(`  ${email}  ${displayName}`);
 
 const nextBin = createRequire(import.meta.url).resolve("next/dist/bin/next");
-const child = spawn(process.execPath, [nextBin, "dev", ...process.argv.slice(2)], {
+const child = spawn(process.execPath, [nextBin, "dev", "-H", "localhost", ...process.argv.slice(2)], {
   stdio: "inherit",
   env: { ...process.env, NEXT_PUBLIC_USE_EMULATORS: "true" },
 });
