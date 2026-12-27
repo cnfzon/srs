@@ -34,3 +34,18 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# secrets: service account keys
+*serviceAccount*.json
+*service-account*.json
+*firebase-adminsdk*.json
+
+# python
+__pycache__/
+
+# firebase emulator
+*-debug.log
+.firebase/
+
+# robot: 本機的鎖定紀錄
+script/.estop-latch

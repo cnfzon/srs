@@ -5,8 +5,8 @@ import "./globals.css";
 const inter = Inter({ subsets: ["latin"] });
 
 export const metadata: Metadata = {
-  title: "SRS - Resilience Ops",
-  description: "智能物資調度與倉儲監控系統",
+  title: "SRS 智選循環回收站",
+  description: "循環容器的據點庫存、預約領取與核銷系統",
 };
 
 export default function RootLayout({

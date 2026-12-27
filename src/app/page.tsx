@@ -1,7 +1,6 @@
 // src/app/page.tsx
 // ─────────────────────────────────────────────────────────────────────────────
 // Authentication page: Login & Register with Firebase Auth & Firestore
-// 專為循環經濟：飲料杯與餐盒包材管理優化
 // ─────────────────────────────────────────────────────────────────────────────
 "use client";
 
@@ -10,13 +9,26 @@ import { useRouter } from "next/navigation";
 import {
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
+  sendPasswordResetEmail,
   signInWithPopup,
 } from "firebase/auth";
-import { doc, setDoc, serverTimestamp } from "firebase/firestore";
+import type { User } from "firebase/auth";
+import { doc, getDoc, setDoc, updateDoc, serverTimestamp } from "firebase/firestore";
 import { auth, db, googleProvider } from "@/lib/firebase";
-import { Recycle, Leaf, ShieldCheck, Loader2 } from "lucide-react";
+import { Recycle, PackageCheck, QrCode, Loader2 } from "lucide-react";
 
 type AuthMode = "login" | "register";
+
+/** 第一次登入才建立資料。角色只在建立時寫入 user，之後不會被登入動作覆寫 */
+async function ensureProfile(user: User) {
+  const profileRef = doc(db, "users", user.uid);
+  const displayName = user.displayName || user.email?.split("@")[0] || "使用者";
+  if ((await getDoc(profileRef)).exists()) {
+    await updateDoc(profileRef, { displayName, updatedAt: serverTimestamp() });
+  } else {
+    await setDoc(profileRef, { uid: user.uid, email: user.email, displayName, role: "user", createdAt: serverTimestamp() });
+  }
+}
 
 export default function AuthPage() {
   const [mode, setMode] = useState<AuthMode>("login");
@@ -25,6 +37,7 @@ export default function AuthPage() {
   const [email, setEmail] = useState(""); // 統一使用 email 作為 identifier
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const router = useRouter();
 
   async function handleLogin(e: FormEvent<HTMLFormElement>) {
@@ -42,7 +55,7 @@ export default function AuthPage() {
       await signInWithEmailAndPassword(auth, email, password);
       router.push("/dashboard/inventory");
     } catch (err: unknown) {
-      const errorCode = (err as any)?.code || "unknown";
+      const errorCode = (err as { code?: string })?.code || "unknown";
       setError(mapFirebaseError(errorCode));
     } finally {
       setLoading(false);
@@ -68,19 +81,10 @@ export default function AuthPage() {
 
     try {
       const userCredential = await createUserWithEmailAndPassword(auth, email, password);
-      const user = userCredential.user;
-
-      await setDoc(doc(db, "users", user.uid), {
-        uid: user.uid,
-        email: user.email,
-        role: "user",
-        createdAt: serverTimestamp(),
-        displayName: email.split("@")[0],
-      });
-
+      await ensureProfile(userCredential.user);
       router.push("/dashboard/inventory");
     } catch (err: unknown) {
-      const errorCode = (err as any)?.code || "unknown";
+      const errorCode = (err as { code?: string })?.code || "unknown";
       setError(mapFirebaseError(errorCode));
     } finally {
       setLoading(false);
@@ -93,25 +97,25 @@ export default function AuthPage() {
 
     try {
       const result = await signInWithPopup(auth, googleProvider);
-      const user = result.user;
-      const userRef = doc(db, "users", user.uid);
-      await setDoc(
-        userRef,
-        {
-          uid: user.uid,
-          email: user.email,
-          displayName: user.displayName || user.email?.split("@")[0],
-          role: "user",
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
+      await ensureProfile(result.user);
       router.push("/dashboard/inventory");
     } catch (err: unknown) {
-      const errorCode = (err as any)?.code || "unknown";
+      const errorCode = (err as { code?: string })?.code || "unknown";
       setError(mapFirebaseError(errorCode));
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function handleResetPassword() {
+    setError("");
+    setNotice("");
+    if (!email) return setError("請先填寫電子郵件，再按忘記密碼");
+    try {
+      await sendPasswordResetEmail(auth, email);
+      setNotice("如果這個信箱已註冊，重設密碼的信會寄到信箱");
+    } catch (err: unknown) {
+      setError(mapFirebaseError((err as { code?: string })?.code || "unknown"));
     }
   }
 
@@ -119,8 +123,9 @@ export default function AuthPage() {
     const errorMap: Record<string, string> = {
       "auth/invalid-email": "電子郵件格式不正確",
       "auth/user-disabled": "此帳號已被停用",
-      "auth/user-not-found": "帳號不存在",
-      "auth/wrong-password": "密碼錯誤",
+      "auth/invalid-credential": "電子郵件或密碼錯誤",
+      "auth/user-not-found": "電子郵件或密碼錯誤",
+      "auth/wrong-password": "電子郵件或密碼錯誤",
       "auth/email-already-in-use": "此電子郵件已被註冊",
       "auth/weak-password": "密碼強度不足（至少 6 個字元）",
       "auth/too-many-requests": "嘗試次數過多，請稍後再試",
@@ -136,15 +141,6 @@ export default function AuthPage() {
       <div className="fixed inset-0 z-0 bg-gradient-to-br from-[#0b1220] via-[#020617] to-[#052e16]/20" />
       <div className="absolute top-0 right-0 w-[500px] h-[500px] bg-emerald-500/5 rounded-full blur-[120px] pointer-events-none" />
       
-      {/* 系統狀態 Overlay */}
-      <div className="fixed top-12 left-12 z-20 pointer-events-none opacity-40 hidden lg:block">
-        <div className="text-emerald-500 font-mono text-[10px] space-y-1 tracking-widest uppercase">
-          <div>Supply_Chain: Optimal</div>
-          <div>Cycle_Sync: 0.04ms</div>
-          <div>Asset_Node: TPE_MAIN_HUB</div>
-        </div>
-      </div>
-
       <main className="relative z-10 flex min-h-screen items-center justify-center p-6">
         <div className="w-full max-w-[1000px] grid grid-cols-1 md:grid-cols-2 rounded-[2.5rem] shadow-2xl overflow-hidden border border-white/5 bg-[#0b1220]/40 backdrop-blur-2xl">
 
@@ -156,38 +152,28 @@ export default function AuthPage() {
                   <Recycle className="text-emerald-400 h-6 w-6" />
                 </div>
                 <div className="flex flex-col">
-                  <span className="text-xs font-black text-emerald-500 tracking-[0.3em] uppercase">Resilience</span>
-                  <span className="text-xl font-black text-white tracking-tighter">CIRCULAR OPS</span>
+                  <span className="text-xs font-black text-emerald-500 tracking-[0.3em]">SRS</span>
+                  <span className="text-xl font-black text-white tracking-tighter">智選循環回收站</span>
                 </div>
               </div>
               
               <h1 className="text-4xl font-black mb-6 leading-[1.1] text-white tracking-tighter">
-                智慧循環資產<br />管理系統
+                循環容器<br />預約與據點管理
               </h1>
               
               <p className="text-slate-400 text-sm leading-relaxed max-w-sm">
-                建立永續的循環物資網絡，透過數位化追蹤與智慧管理，極大化循環餐具與包材的環境價值，減少一次性塑料負擔。
+                查看各據點還有多少循環杯與餐盒，線上預約保留，到據點出示 QR Code 領取。
               </p>
             </div>
 
-            {/* 安全與永續標章 */}
-            <div className="relative z-10 space-y-4">
-              <div className="flex items-center gap-4 bg-emerald-500/5 border border-emerald-500/10 p-5 rounded-3xl backdrop-blur-md transition-all hover:bg-emerald-500/10">
-                <Leaf className="text-emerald-400 h-6 w-6" />
-                <div>
-                  <div className="text-[10px] font-black text-emerald-500 uppercase tracking-widest">Sustainability Protocol</div>
-                  <div className="text-sm font-bold text-slate-200">Carbon Reduction Verified</div>
-                </div>
-              </div>
-              
-              <div className="flex items-center gap-4 bg-blue-500/5 border border-blue-500/10 p-5 rounded-3xl backdrop-blur-md">
-                <ShieldCheck className="text-blue-400 h-6 w-6" />
-                <div>
-                  <div className="text-[10px] font-black text-blue-400 uppercase tracking-widest">Security Active</div>
-                  <div className="text-sm font-bold text-slate-200">256-bit AES Asset Encryption</div>
-                </div>
-              </div>
-            </div>
+            <ul className="relative z-10 space-y-4 text-sm font-bold text-slate-200">
+              <li className="flex items-center gap-4 bg-emerald-500/5 border border-emerald-500/10 p-5 rounded-3xl">
+                <PackageCheck className="text-emerald-400 h-6 w-6 shrink-0" /> 據點庫存即時更新
+              </li>
+              <li className="flex items-center gap-4 bg-blue-500/5 border border-blue-500/10 p-5 rounded-3xl">
+                <QrCode className="text-blue-400 h-6 w-6 shrink-0" /> 預約保留 30 分鐘，以 QR Code 核銷
+              </li>
+            </ul>
           </div>
 
           {/* 右側：驗證表單 */}
@@ -215,10 +201,10 @@ export default function AuthPage() {
 
             <div className="mb-8">
               <h2 className="text-2xl font-black text-white mb-2 tracking-tight">
-                {mode === "login" ? "歡迎回到指揮中心" : "加入循環鏈管理"}
+                {mode === "login" ? "登入" : "建立帳號"}
               </h2>
               <p className="text-slate-400 text-xs font-bold uppercase tracking-wider">
-                {mode === "login" ? "請輸入憑證以存取即時動態庫存" : "建立節點帳號開始管理包材資產"}
+                {mode === "login" ? "登入後可查看庫存與預約容器" : "註冊後即可預約循環容器"}
               </p>
             </div>
 
@@ -229,6 +215,8 @@ export default function AuthPage() {
               </div>
             )}
 
+            {notice && <p role="status" className="mb-6 text-xs font-bold text-emerald-400">{notice}</p>}
+
             <form onSubmit={mode === "login" ? handleLogin : handleRegister} className="space-y-5">
               <div className="space-y-2">
                 <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">電子郵件 (EMAIL)</label>
@@ -236,7 +224,7 @@ export default function AuthPage() {
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="admin@resilience.ops"
+                  placeholder="name@example.com"
                   className="w-full px-5 py-4 rounded-2xl bg-white/5 border border-white/10 text-white placeholder:text-slate-600 focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 outline-none transition-all"
                   required
                 />
@@ -246,7 +234,7 @@ export default function AuthPage() {
                 <div className="flex justify-between items-center px-1">
                   <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest">安全密碼 (PASSWORD)</label>
                   {mode === "login" && (
-                    <button type="button" className="text-[10px] text-emerald-500 font-bold hover:underline">忘記密碼？</button>
+                    <button type="button" onClick={handleResetPassword} className="text-[10px] text-emerald-500 font-bold hover:underline">忘記密碼？</button>
                   )}
                 </div>
                 <input
@@ -278,7 +266,7 @@ export default function AuthPage() {
                 disabled={loading}
                 className="w-full flex justify-center py-5 px-4 rounded-2xl font-black text-white bg-emerald-600 hover:bg-emerald-500 shadow-xl shadow-emerald-900/40 transition-all active:scale-[0.98] disabled:opacity-50 mt-4"
               >
-                {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : (mode === "login" ? "進入循環管理系統" : "建立據點管理權限")}
+                {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : (mode === "login" ? "登入" : "建立帳號")}
               </button>
 
               <div className="relative py-4">
@@ -298,15 +286,9 @@ export default function AuthPage() {
                   <path fill="currentColor" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/>
                   <path fill="currentColor" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/>
                 </svg>
-                Google SSO 快速登入
+                使用 Google 登入
               </button>
             </form>
-
-            <div className="mt-12 text-center">
-              <p className="text-[9px] text-slate-600 uppercase tracking-[0.3em] font-black">
-                Circular Assets v2.4.0-Stable | NTUT East Dorm Student Committee
-              </p>
-            </div>
           </div>
         </div>
       </main>

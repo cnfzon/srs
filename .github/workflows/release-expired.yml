@@ -1,0 +1,27 @@
+# 定時釋放過期的預約。只在預設分支執行，而且要先在 GitHub 設定好下面兩個值才會動作：
+#   Variables 的 SITE_URL（網站網址）、Secrets 的 CRON_SECRET（和 Vercel 上的相同）
+name: 釋放過期預約
+on:
+  schedule:
+    - cron: "*/5 * * * *" # GitHub 的最短間隔；尖峰時可能延遲或略過
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-expired
+
+jobs:
+  release:
+    if: vars.SITE_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: 呼叫網站釋放過期預約
+        env:
+          SITE_URL: ${{ vars.SITE_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          curl --fail-with-body --silent --show-error --max-time 60 --retry 2 \
+            --request POST --header "Authorization: Bearer $CRON_SECRET" \
+            "${SITE_URL%/}/api/reservations/release-expired"

@@ -1,167 +1,123 @@
-# ResilienceOps — 智選循環回收站
+# SRS 智選循環回收站
 
-Next.js 14 + TypeScript + Tailwind CSS + Firebase (Firestore)
+讓使用者線上預約循環杯與餐盒，到據點掃 QR Code 領取；據點人員可以管理庫存、核銷、歸還與清洗，並搭配夾爪機器人原型。
 
----
+> **目前是原型，還沒有正式上線的據點或使用者。** 源自 2026 技職盃黑客松作品，獲北區最佳設計獎。
 
-## 專案結構 (Project Structure)
+| 想看什麼 | 文件 |
+|---|---|
+| 一頁產品說明 | [docs/PRODUCT_BRIEF.md](docs/PRODUCT_BRIEF.md) |
+| 3 分鐘展示步驟 | [docs/DEMO.md](docs/DEMO.md) |
+| 正式上線與退回步驟 | [docs/GO_LIVE.md](docs/GO_LIVE.md) |
 
+## 解決什麼問題
+
+循環容器分散在各個據點，借用的人不知道哪裡還有、還有幾個，常常白跑一趟；據點人員則要自己記錄庫存與領取。SRS 把庫存、預約、領取和歸還放在同一個系統裡。
+
+- **使用者**：想借用循環容器的人
+- **據點人員**：管理庫存、核對領取與歸還的人
+- **機器人操作員**：由專案擁有者指定，負責操作夾爪機器人
+
+## 畫面
+
+以下都是示範模式的畫面，資料是假的。
+
+| 容器庫存 | 預約領取 |
+|---|---|
+| ![容器庫存](docs/images/inventory.png) | ![預約領取](docs/images/request-qr.png) |
+| **據點地圖** | **機器人遠端操作（模擬，未連接機器人）** |
+| ![據點地圖](docs/images/map.png) | ![機器人遠端操作](docs/images/remote-stopped.png) |
+
+**夾爪機構的設計模型**（靜態展示，非即時資料）
+
+![夾爪 3D 模型](docs/images/gripper.png)
+
+## 目前進度
+
+| 狀態 | 功能 |
+|---|---|
+| **已完成**（有自動測試） | 據點庫存管理與即時更新；預約時扣庫存，不會超賣；30 分鐘未領自動釋放；QR Code 核銷，每筆只能一次；歸還與清洗，洗好才加回庫存；依角色限制權限 |
+| **已完成** | 帳號登入；據點地圖 |
+| **只能展示** | 夾爪 3D 模型（設計模型，非即時資料）；機器人遠端操作與影像辨識（黑客松原型，新版安全機制只在模擬環境測過，尚未在實機驗證） |
+| **規劃中** | 機器人與預約系統串接；使用者試用 |
+
+## 系統架構
+
+```mermaid
+flowchart LR
+  U[使用者 / 據點人員 / 操作員] --> W[網站 Next.js]
+  W -->|讀取庫存、管理據點| F[(Firestore)]
+  W -->|預約、核銷、歸還| A[網站 API]
+  A -->|交易式扣庫存與釋放| F
+  W -->|指令、急停：僅限操作員| R[(Realtime Database)]
+  R <-->|檢查指令、回報狀態| P[機器人端 Python]
+  P --> C[控制器與夾爪]
+  P -.->|WebRTC 影像| W
 ```
-src/
-├── app/
-│   ├── layout.tsx                  # Root layout (fonts, metadata)
-│   ├── page.tsx                    # Login page (Image 1)
-│   ├── globals.css
-│   └── dashboard/
-│       ├── layout.tsx              # Authenticated shell: TopBar + Sidebar
-│       ├── inventory/
-│       │   └── page.tsx            # Real-time Inventory Panel (Image 4)
-│       ├── resource-map/
-│       │   └── page.tsx            # Resource Map (Image 3)
-│       ├── qr-dispatch/
-│       │   └── page.tsx            # QR Supply Request (Image 2)
-│       └── 3d-view/
-│           └── page.tsx            # Digital Twin (Image 5)
-│
-├── components/
-│   ├── ui/
-│   │   └── StatusBadge.tsx         # Status chip (STABLE / WARNING / CRITICAL …)
-│   ├── layout/
-│   │   ├── TopBar.tsx              # Top app bar
-│   │   └── AppSidebar.tsx          # Left navigation sidebar
-│   └── inventory/
-│       ├── InventoryCard.tsx       # Resource stat card with spark bars
-│       └── DispatchLogItem.tsx     # Dispatch log row
-│
-├── hooks/
-│   └── useFirestore.ts             # All real-time Firebase hooks
-│
-├── lib/
-│   ├── firebase.ts                 # Firebase app initialisation
-│   └── collections.ts             # Typed Firestore collection refs
-│
-└── types/
-    └── index.ts                    # All TypeScript interfaces & enums
-```
 
----
+安全規則在 [firestore.rules](firestore.rules) 與 [database.rules.json](database.rules.json)。庫存與預約只能由伺服器端 API 修改；機器人只接受操作員名單中的帳號。
 
-## 元件清單 (Component Inventory)
+機器人在三種情況下會自動停下並鎖定，必須由現場人員解除：有人按下急停；AUTO 或 WORK 執行中，超過 3 秒收不到操作員頁面的連線；累積移動距離達到 100 公分。秒數與距離在 [script/.env.example](script/.env.example) 設定，**目前是保守的預設值，待實機確認**。
 
-| 元件 | 路徑 | 用途 |
-|------|------|------|
-| `StatusBadge` | `components/ui/StatusBadge.tsx` | 通用狀態標籤 (STABLE/WARNING/CRITICAL…) |
-| `InventoryCard` | `components/inventory/InventoryCard.tsx` | 物資統計卡片，含 sparkbar |
-| `DispatchLogItem` | `components/inventory/DispatchLogItem.tsx` | 調度記錄列表項目 |
-| `AppSidebar` | `components/layout/AppSidebar.tsx` | 左側導覽列 |
-| `TopBar` | `components/layout/TopBar.tsx` | 頂端應用程式列 |
+> 網頁上的緊急停止是透過網路傳送的軟體急停，**不能取代機器人上的實體急停裝置**。
 
----
+## 在自己的電腦上執行
 
-## Firebase Hooks
+需要 [Node.js](https://nodejs.org/) 22、[pnpm](https://pnpm.io/) 10，以及 Java 11 以上（Firebase Emulator 需要）。
 
-| Hook | 對應 Firestore 路徑 | 說明 |
-|------|---------------------|------|
-| `useInventory(stationId?)` | `/inventory` | 即時物資庫存 |
-| `useStations()` | `/stations` | 所有資源站 |
-| `useDispatchLog(limit)` | `/dispatches` | 調度記錄 |
-| `useActivityEvents(stationId)` | `/activityEvents` | 即時活動串流 |
-| `useWarehouseZones(stationId)` | `/warehouseZones` | 倉庫區域狀態 |
-| `useQRVoucher(voucherId)` | `/qrVouchers/{id}` | 單筆 QR 憑證 |
-
----
-
-## Firebase Data Schema
-
-### Firestore Collections
-
-| Collection | Document | 說明 |
-|---|---|---|
-| `/users` | `UserProfile` | 使用者帳號 (UID, 身分證, 角色) |
-| `/supplyItems` | `SupplyItem` | 物資品項主資料 |
-| `/stations` | `Station` | 資源站清單 + 座標 |
-| `/inventory` | `InventoryRecord` | 各站即時庫存 |
-| `/dispatches` | `DispatchLog` | 調度/配送記錄 |
-| `/qrVouchers` | `QRVoucher` | QR 申請憑證 (30分鐘效期) |
-| `/warehouseZones` | `WarehouseZone` | 倉庫分區狀態 (Digital Twin) |
-| `/activityEvents` | `ActivityEvent` | 即時活動事件串流 |
-
----
-
-## 安裝與設定 (Setup)
-
-### 1. 安裝依賴
+### 示範模式：不需要 Firebase 帳號
 
 ```bash
-npm install
+pnpm install
+pnpm emulators   # 第一個視窗：啟動本機的假後端
+pnpm demo        # 第二個視窗：建立假資料並啟動網站
 ```
 
-### 2. 環境變數
+打開 <http://localhost:3000>，用畫面上列出的示範帳號登入。
 
-複製並填入 Firebase 設定：
+### 連接自己的 Firebase
+
+1. 在 Firebase Console 建立專案，啟用 Authentication（Email、Google）、Firestore 和 Realtime Database。
+2. `cp .env.example .env.local`，依檔案內的說明填入。
+3. 部署安全規則：`pnpm dlx firebase-tools@14.10.1 deploy --only firestore:rules,database --project <專案 ID>`
+4. 執行 `pnpm dev`。
+5. 在 Console 指定權限（網站上無法自行修改）：
+   - 據點人員：把 Firestore `users/{uid}` 的 `role` 改成 `staff`。
+   - 機器人操作員：在 Realtime Database 新增 `operators/{uid}`，值為 `true`。
+
+### 機器人端
+
+需要指定的硬體與模型檔，兩者都不在這個 repo。設定欄位見 [script/.env.example](script/.env.example)，主程式是 [script/receive_data.py](script/receive_data.py)。沒有硬體時可以執行模擬器：
 
 ```bash
-cp .env.example .env.local
+pip install firebase-admin==7.4.0
+python script/simulate_robot.py   # 需要先執行 pnpm emulators
 ```
 
-```env
-NEXT_PUBLIC_FIREBASE_API_KEY=
-NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN=
-NEXT_PUBLIC_FIREBASE_PROJECT_ID=
-NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET=
-NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=
-NEXT_PUBLIC_FIREBASE_APP_ID=
-```
-
-### 3. 啟動開發伺服器
+## 檢查與測試
 
 ```bash
-npm run dev
+pnpm typecheck
+pnpm lint
+pnpm build            # 需要 .env.local，或設定 NEXT_PUBLIC_USE_EMULATORS=true
+pnpm test:emulator    # 安全規則與預約流程
+pnpm test:robot       # 機器人安全邏輯與斷線測試，需要先 pip install firebase-admin==7.4.0
 ```
 
----
+## 資料
 
-## 串接 Firebase 的步驟 (Wiring Guide)
+| 位置 | 內容 |
+|---|---|
+| Firestore `users` | 電子郵件、顯示名稱、角色、建立與更新時間 |
+| Firestore `stations` | 據點名稱、座標、容器品項與數量 |
+| Firestore `requests` | 預約人、據點、品項、狀態與期限 |
+| Realtime Database `operators` | 機器人操作員名單 |
+| Realtime Database `command_bridge`、`webrtc_signaling` | 機器人指令、狀態與影像連線 |
 
-每個頁面都有標註 `🔌` 的位置，指示需要替換模擬資料的地方：
+## 團隊
 
-1. **Inventory page** (`/dashboard/inventory`):
-   - 將 `MOCK_CARDS` 替換為 `useInventory()` 的資料
-   - 將 stub dispatch logs 替換為 `useDispatchLog(10)`
+三人團隊，分工為：網頁系統、夾爪機構、影像模型。
 
-2. **QR Dispatch page** (`/dashboard/qr-dispatch`):
-   - 用 `useStations()` 填入站點下拉選單
-   - 用 `useInventory(stationId)` 動態載入可用數量
-   - `handleConfirm` 中寫入 `addDoc(Collections.qrVouchers, ...)`
+## 授權
 
-3. **Resource Map page** (`/dashboard/resource-map`):
-   - 將 `STUB_STATIONS` 替換為 `useStations().data`
-   - 加入地圖套件 (react-leaflet 或 react-map-gl)
-
-4. **3D View page** (`/dashboard/3d-view`):
-   - 將 `STUB_ZONES` 替換為 `useWarehouseZones(STATION_ID).data`
-   - 將 `STUB_EVENTS` 替換為 `useActivityEvents(STATION_ID).data`
-   - 考慮加入 `@react-three/fiber` 作真 3D 渲染
-
----
-
-## 推薦套件 (Recommended Packages)
-
-```bash
-# 地圖
-npm install react-leaflet leaflet @types/leaflet
-# 或
-npm install react-map-gl mapbox-gl
-
-# QR Code 產生
-npm install qrcode.react
-
-# 3D 倉庫視覺化
-npm install @react-three/fiber @react-three/drei three
-
-# 圖表 (Analytics 頁)
-npm install recharts
-
-# Firebase Auth UI
-npm install react-firebase-hooks
-```
+尚未決定授權條款，目前不授權他人使用、修改或散布。機器人端使用的 [Ultralytics YOLO](https://github.com/ultralytics/ultralytics) 採 AGPL-3.0，商業使用前需要另行確認。

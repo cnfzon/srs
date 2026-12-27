@@ -1,46 +1,31 @@
 "use client";
 
-import React from "react";
+import { useState } from "react";
 import dynamic from "next/dynamic";
 
-// @/components/MapComponent
-const GripperScene = dynamic(() => import("@/components/3d-view/GripperScene"), { 
+const GripperScene = dynamic(() => import("@/components/3d-view/GripperScene"), {
   ssr: false,
-  loading: () => (
-    <div className="flex h-screen w-full flex-col items-center justify-center bg-black">
-      <div className="text-center">
-        <p className="text-white font-mono animate-pulse tracking-tighter text-sm">
-          SYNCING 3D ASSETS...
-        </p>
-        <div className="mt-4 h-1 w-48 bg-gray-900 overflow-hidden">
-          <div className="h-full bg-green-500 animate-loading-bar w-1/2"></div>
-        </div>
-      </div>
-    </div>
-  )
+  loading: () => <p className="flex h-full items-center justify-center text-sm text-white">3D 模型載入中...</p>,
 });
 
-export default function Ascii3DViewPage() {
-  return (
-    <main className="flex min-h-screen flex-col items-center justify-between bg-black overflow-hidden relative">
-      <div className="w-full h-screen">
-        <GripperScene />
-      </div>
+export default function GripperModelPage() {
+  const [ascii, setAscii] = useState(false);
 
-      {/* 儀表板 UI 裝飾 */}
-      <div className="absolute bottom-10 left-10 text-white z-10 pointer-events-none font-mono">
-        <div className="flex flex-col space-y-1">
-          <h1 className="text-xl font-black tracking-tighter opacity-90">
-            RESOURCE STATION // V1.0
-          </h1>
-          <div className="flex items-center space-x-2 border-t border-white/20 pt-2">
-            <span className="h-2 w-2 bg-green-500 rounded-full animate-pulse shadow-[0_0_8px_rgba(34,197,94,0.6)]"></span>
-            <p className="text-[10px] opacity-50 uppercase tracking-widest">
-              Live Mechanism Telemetry
-            </p>
-          </div>
+  return (
+    <div className="flex h-[calc(100vh-110px)] min-h-[500px] flex-col gap-4">
+      <div className="flex items-center justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-black text-white">夾爪機構 3D 模型</h1>
+          <p className="text-sm text-slate-400">設計模型的展示，沒有連接機器人，也不是即時資料。可拖曳旋轉、滾輪縮放。</p>
         </div>
+        <button type="button" onClick={() => setAscii((on) => !on)}
+          className="shrink-0 rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-xs font-bold text-white hover:bg-white/10">
+          {ascii ? "切換為一般顯示" : "切換為字元風格"}
+        </button>
       </div>
-    </main>
+      <div className="min-h-0 flex-1 overflow-hidden rounded-3xl border border-white/10 bg-black">
+        <GripperScene ascii={ascii} />
+      </div>
+    </div>
   );
 }

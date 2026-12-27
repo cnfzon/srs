@@ -8,8 +8,10 @@ import cv2
 import threading
 import asyncio
 import av
-import json          
-import base64        
+import json
+import base64
+import os
+import pathlib
 
 # 硬體與神經網路模組
 from ultralytics import YOLO
@@ -19,8 +21,23 @@ from networktables import NetworkTables
 
 # 網路與遠端連線模組
 import firebase_admin
+from dotenv import load_dotenv
 from firebase_admin import credentials, db
 from aiortc import RTCPeerConnection, RTCSessionDescription, VideoStreamTrack, RTCConfiguration, RTCIceServer
+
+from robot_guard import CommandGate, Halted, MotionController, load_limits
+from robot_link import HTTP_TIMEOUT_S, RobotLink
+
+SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
+load_dotenv(SCRIPT_DIR / ".env")
+
+
+def require_env(name):
+    """讀取必填的環境變數。欄位說明見 script/.env.example。"""
+    value = os.environ.get(name)
+    if not value:
+        sys.exit(f"缺少環境變數 {name}，請參考 script/.env.example")
+    return value
 
 # ==========================================
 # 0. 全域日誌與狀態系統
@@ -37,34 +54,35 @@ global_target_cx = 320
 global_target_cy = 240
 global_robot_pos = 0.0  
 
-# ⭐ 新增：防連點狀態鎖
-is_auto_running = False
-is_work_running = False
-
 # ==========================================
 # 1. 初始化 NetworkTables
 # ==========================================
-ROBOT_IP = "10.56.78.2"
+ROBOT_IP = require_env("ROBOT_IP")
 print(f"正在嘗試連線到 VMX-pi ({ROBOT_IP})...")
 NetworkTables.initialize(server=ROBOT_IP)
 sd = NetworkTables.getTable("SmartDashboard")
 
-# --- ⭐ 獨立的訊號重置輔助函數 ---
-def reset_nt_cmd(cmd_name, delay=0.2):
-    """延遲一小段時間後將 NT 變數重置為 False，確保動作不會無限重複"""
-    time.sleep(delay)
-    sd.putBoolean(cmd_name, False)
+try:
+    limits = load_limits(os.environ)
+except ValueError as e:
+    sys.exit(f"script/.env 設定錯誤：{e}")
+
+# 所有動作訊號都經過 motion，鎖定後就送不出去
+motion = MotionController(
+    sd, log=log_msg, operator_timeout_s=limits["operator_timeout_s"],
+    max_travel_cm=limits["max_travel_cm"], latch_path=SCRIPT_DIR / ".estop-latch",
+)
 
 # ==========================================
 # 2. 初始化 Firebase 與 WebRTC
 # ==========================================
-FIREBASE_CRED_PATH = "serviceAccountKey.json" 
-FIREBASE_DB_URL = "https://srs-project-ed932-default-rtdb.asia-southeast1.firebasedatabase.app/"
+FIREBASE_CRED_PATH = require_env("FIREBASE_CRED_PATH")
+FIREBASE_DB_URL = require_env("FIREBASE_DATABASE_URL")
 
 print("初始化 Firebase...")
 try:
     cred = credentials.Certificate(FIREBASE_CRED_PATH)
-    firebase_admin.initialize_app(cred, {'databaseURL': FIREBASE_DB_URL})
+    firebase_admin.initialize_app(cred, {'databaseURL': FIREBASE_DB_URL, 'httpTimeout': HTTP_TIMEOUT_S})
     webrtc_ref = db.reference('webrtc_signaling')
     command_bridge_ref = db.reference('command_bridge')
     print("✅ Firebase 初始化成功！")
@@ -72,95 +90,24 @@ except Exception as e:
     print(f"❌ Firebase 初始化失敗: {e}")
     sys.exit()
 
-# 1. 專門處理交握的監聽器
-def handshake_listener(event):
-    data = event.data
+# 1. 交握：網頁端（操作員）回應 B 後，回傳 C 表示雙向都通
+def handle_handshake(data):
     if isinstance(data, dict) and data.get('cmd') == 'B' and data.get('src') == 'web':
-        print("✅ [Command Bridge] 網頁端回應成功！收到 B。發送確認信號 C...")
         command_bridge_ref.update({'cmd': 'C', 'src': 'local'})
         log_msg("WEB: Handshake Confirmed (Link Live)")
 
-command_bridge_ref.listen(handshake_listener)
-
-# 2. 專門處理動作指令的 VIP 監聽器 (精準監聽 action_cmd)
-def action_listener(event):
-    action_payload_b64 = event.data
-    
-    if not action_payload_b64 or not isinstance(action_payload_b64, str): 
-        return
-        
-    try:
-        cmd_payload = json.loads(base64.b64decode(action_payload_b64).decode('utf-8'))
-        action = cmd_payload.get('action')
-        params = cmd_payload.get('params', {})
-        
-        print(f"📥 收到遠端指令: {action} | 參數: {params}")
-        
-        if action == 'MOVE':
-            dist = float(params.get('dist', 0.0)) 
-            sd.putNumber("Set_MoveDist", dist)
-            sd.putBoolean("Set_MoveState", True)
-            sd.putBoolean("Cmd_Move", True)
-            log_msg(f"WEB-CMD: 執行遠端移動 {dist} cm")
-            threading.Thread(target=reset_nt_cmd, args=("Cmd_Move",), daemon=True).start()
-            
-        elif action == 'GRAB':
-            sd.putBoolean("Set_GripperState", True)
-            sd.putBoolean("Cmd_Gripper", True)
-            log_msg("WEB-CMD: 執行遠端夾取 (Close)")
-            threading.Thread(target=reset_nt_cmd, args=("Cmd_Gripper",), daemon=True).start()
-            
-        elif action == 'RELEASE':
-            sd.putBoolean("Set_GripperState", False)
-            sd.putBoolean("Cmd_Gripper", True)
-            log_msg("WEB-CMD: 執行遠端釋放 (Open)")
-            threading.Thread(target=reset_nt_cmd, args=("Cmd_Gripper",), daemon=True).start()
-            
-        elif action == 'DETECT':
-            sd.putBoolean("Cmd_DetectObject", True)
-            log_msg("WEB-CMD: 觸發偵測 (Detect)")
-            threading.Thread(target=reset_nt_cmd, args=("Cmd_DetectObject",), daemon=True).start()
-            
-        elif action == 'STANDBY':
-            sd.putBoolean("Cmd_StandbyRotate", True)
-            log_msg("WEB-CMD: 觸發待機 (Standby)")
-            threading.Thread(target=reset_nt_cmd, args=("Cmd_StandbyRotate",), daemon=True).start()
-            
-        elif action == 'TAKE':
-            sd.putBoolean("Cmd_Take", True)
-            log_msg("WEB-CMD: 觸發拿取 (Take)")
-            threading.Thread(target=reset_nt_cmd, args=("Cmd_Take",), daemon=True).start()
-            
-        elif action == 'ROTATE_FRONT':
-            sd.putBoolean("Set_RotateDir", False)
-            sd.putBoolean("Cmd_Rotate", True)
-            log_msg("WEB-CMD: 轉向 前 (Front)")
-            threading.Thread(target=reset_nt_cmd, args=("Cmd_Rotate",), daemon=True).start()
-            
-        elif action == 'ROTATE_BACK':
-            sd.putBoolean("Set_RotateDir", True)
-            sd.putBoolean("Cmd_Rotate", True)
-            log_msg("WEB-CMD: 轉向 後 (Back)")
-            threading.Thread(target=reset_nt_cmd, args=("Cmd_Rotate",), daemon=True).start()
-            
-        elif action == 'AUTO':
-            cmd_auto()  
-            log_msg("WEB-CMD: ⭐ 啟動 Auto 序列")
-            
-        elif action == 'WORK':
-            cmd_work()  
-            log_msg("WEB-CMD: 🔥 啟動 Work 序列")
-            
-        elif action == 'RESET':
-            sd.putBoolean("Cmd_EmergencyStop", True) 
-            sd.putBoolean("Cmd_Move", False)         
-            log_msg("WEB-CMD: 🚨 觸發遠端緊急停止！")
-            threading.Thread(target=reset_nt_cmd, args=("Cmd_EmergencyStop",), daemon=True).start()
-            
-    except Exception as e:
-        print(f"❌ 遠端指令解析失敗: {e}")
-
-db.reference('command_bridge/action_cmd').listen(action_listener)
+# 2. 遠端指令：檢查與監聽在 robot_link.py，這裡只負責對應到動作
+def execute_remote(action, dist):
+    if action == 'MOVE': motion.fire("Cmd_Move", Set_MoveDist=dist, Set_MoveState=True)
+    elif action == 'GRAB': motion.fire("Cmd_Gripper", Set_GripperState=True)
+    elif action == 'RELEASE': motion.fire("Cmd_Gripper", Set_GripperState=False)
+    elif action == 'DETECT': motion.fire("Cmd_DetectObject")
+    elif action == 'STANDBY': motion.fire("Cmd_StandbyRotate")
+    elif action == 'TAKE': motion.fire("Cmd_Take")
+    elif action == 'ROTATE_FRONT': motion.fire("Cmd_Rotate", Set_RotateDir=False)
+    elif action == 'ROTATE_BACK': motion.fire("Cmd_Rotate", Set_RotateDir=True)
+    elif action == 'AUTO': return cmd_auto()
+    elif action == 'WORK': return cmd_work()
 
 # ==========================================
 # --- WebRTC 影像串流設定 ---
@@ -183,22 +130,25 @@ class YOLOVideoTrack(VideoStreamTrack):
 
 video_track = YOLOVideoTrack()
 
+# 沒有設定 TURN 時只用 STUN，部分網路環境可能連不上影像
+TURN_USERNAME = os.environ.get("TURN_USERNAME")
+TURN_CREDENTIAL = os.environ.get("TURN_CREDENTIAL")
+
 async def process_offer(offer_dict, loop):
     print("📥 正在處理新的 Offer...")
-    ice_servers = [
-        RTCIceServer(urls=["stun:stun.relay.metered.ca:80"]),
-        RTCIceServer(
+    ice_servers = [RTCIceServer(urls=["stun:stun.relay.metered.ca:80"])]
+    if TURN_USERNAME and TURN_CREDENTIAL:
+        ice_servers.append(RTCIceServer(
             urls=[
                 "turn:global.relay.metered.ca:80",
                 "turn:global.relay.metered.ca:80?transport=tcp",
                 "turn:global.relay.metered.ca:443",
                 "turns:global.relay.metered.ca:443?transport=tcp"
             ],
-            username="e8ac4e6038d673af988e5ea0",
-            credential="UsshpTl9q1N+3F3i"
-        )
-    ]
-    
+            username=TURN_USERNAME,
+            credential=TURN_CREDENTIAL
+        ))
+
     config = RTCConfiguration(iceServers=ice_servers)
     new_pc = RTCPeerConnection(configuration=config)
     new_pc.addTrack(video_track)
@@ -252,10 +202,10 @@ threading.Thread(target=start_async_loop, args=(loop,), daemon=True).start()
 # 3. 初始化 YOLO 模型與 OpenNI2 深度鏡頭
 # ==========================================
 print("載入 YOLOv11 模型中...")
-model = YOLO(r"D:\hackthon\project\version\verision_1\detect\runs\train\save_models\weights\best.pt") 
+model = YOLO(require_env("YOLO_WEIGHTS_PATH"))
 model.to("cuda")
 
-dll_path = r"D:\hackthon\Orbbec_OpenNI_v2.3.0.86-beta6_windows_release\OpenNI_2.3.0.86_202210111950_4c8f5aa4_beta6_windows\Win64-Release\tools\NiViewer"
+dll_path = require_env("OPENNI2_PATH")
 print("載入 OpenNI2 引擎...")
 openni2.initialize(dll_path)
 
@@ -306,7 +256,7 @@ cam = ThreadedCamera(src=0)
 # 5. 初始化 Pygame 與介面設定
 # ==========================================
 pygame.init()
-WIDTH, HEIGHT = 840, 600
+WIDTH, HEIGHT = 840, 660
 screen = pygame.display.set_mode((WIDTH, HEIGHT))
 pygame.display.set_caption("機器視覺與 VMX-pi 控制介面")
 
@@ -415,116 +365,93 @@ class RoundedInputField:
             cursor_x = self.rect.x + 5 + text_img.get_width()
             pygame.draw.line(surface, BLACK, (cursor_x, self.rect.y + 5), (cursor_x, self.rect.y + self.rect.height - 5), 2)
 
-# --- ⭐ 修改：按鈕事件定義 (加入單次脈衝邏輯) ---
-def cmd_detect(): 
-    sd.putBoolean("Cmd_DetectObject", True)
-    log_msg("NT: Triggered Detect Object")
-    threading.Thread(target=reset_nt_cmd, args=("Cmd_DetectObject",), daemon=True).start()
+# --- 按鈕事件定義 ---
+def local_action(label, signal, **settings):
+    """現場按鈕共用：急停鎖定時不送出，只記錄。"""
+    try:
+        motion.fire(signal, **settings)
+        log_msg(f"NT: {label}")
+    except Halted:
+        log_msg("E-STOP: 鎖定中，請先在現場解除")
 
-def cmd_standby(): 
-    sd.putBoolean("Cmd_StandbyRotate", True)
-    log_msg("NT: Triggered Standby")
-    threading.Thread(target=reset_nt_cmd, args=("Cmd_StandbyRotate",), daemon=True).start()
-
-def cmd_take(): 
-    sd.putBoolean("Cmd_Take", True)
-    log_msg("NT: Triggered Take")
-    threading.Thread(target=reset_nt_cmd, args=("Cmd_Take",), daemon=True).start()
-
-def cmd_rotate():
-    sd.putBoolean("Set_RotateDir", toggle_rotate.state)
-    sd.putBoolean("Cmd_Rotate", True)
-    log_msg(f"NT: Rotate ({'Back' if toggle_rotate.state else 'Front'})")
-    threading.Thread(target=reset_nt_cmd, args=("Cmd_Rotate",), daemon=True).start()
-
-def cmd_gripper():
-    sd.putBoolean("Set_GripperState", toggle_gripper.state)
-    sd.putBoolean("Cmd_Gripper", True)
-    log_msg(f"NT: Gripper ({'Close' if toggle_gripper.state else 'Open'})")
-    threading.Thread(target=reset_nt_cmd, args=("Cmd_Gripper",), daemon=True).start()
+def cmd_detect(): local_action("Triggered Detect Object", "Cmd_DetectObject")
+def cmd_standby(): local_action("Triggered Standby", "Cmd_StandbyRotate")
+def cmd_take(): local_action("Triggered Take", "Cmd_Take")
+def cmd_rotate(): local_action(f"Rotate ({'Back' if toggle_rotate.state else 'Front'})", "Cmd_Rotate", Set_RotateDir=toggle_rotate.state)
+def cmd_gripper(): local_action(f"Gripper ({'Close' if toggle_gripper.state else 'Open'})", "Cmd_Gripper", Set_GripperState=toggle_gripper.state)
 
 def cmd_move():
     try:
         dist = float(input_move.text)
-        sd.putNumber("Set_MoveDist", dist)
-        sd.putBoolean("Set_MoveState", True)
-        sd.putBoolean("Cmd_Move", True)
-        log_msg(f"NT: Move (Dist: {dist})")
-        threading.Thread(target=reset_nt_cmd, args=("Cmd_Move",), daemon=True).start()
     except ValueError:
         log_msg("ERROR: Move Dist must be a number!")
+        return
+    local_action(f"Move (Dist: {dist})", "Cmd_Move", Set_MoveDist=dist, Set_MoveState=True)
 
 # ------------------------------------------
-# ⭐ Auto 與 Work 自動程序執行緒 (加入狀態鎖)
+# Auto 與 Work 自動程序
+# 規則：等待一律用 motion.wait，動作一律用 motion.fire，急停時兩者都會立刻中止程序
 # ------------------------------------------
-def auto_sequence_thread():
-    global global_robot_pos, is_auto_running
+def move_to(position):
+    """移動到指定座標。先放開再觸發，確保控制器看得到訊號變化。"""
+    motion.clear("Cmd_Move")
+    motion.wait(0.05)
+    motion.fire("Cmd_Move", pulse=False, Set_MoveDist=position, Set_MoveState=True)
+
+def pick_and_place():
+    """拿取、夾緊、轉到後方放開、再轉回前方。"""
+    motion.fire("Cmd_Take"); motion.wait(1)
+    motion.fire("Cmd_Gripper", pulse=False, Set_GripperState=True); motion.wait(1)
+    motion.fire("Cmd_StandbyRotate"); motion.wait(1)
+    motion.fire("Cmd_Rotate", pulse=False, Set_RotateDir=True); motion.wait(3)
+    motion.fire("Cmd_Gripper", pulse=False, Set_GripperState=False); motion.wait(1)
+    motion.fire("Cmd_Rotate", pulse=False, Set_RotateDir=False); motion.wait(3)
+
+def auto_sequence():
+    global global_robot_pos
     log_msg("AUTO: 開始執行自動程序...")
-    cmd_detect(); time.sleep(1)
-    cmd_take(); time.sleep(1)
-    
-    sd.putBoolean("Set_GripperState", True); sd.putBoolean("Cmd_Gripper", True); log_msg("NT (Auto): Gripper (Close)"); time.sleep(1)
-    cmd_standby(); time.sleep(1)
-    
-    sd.putBoolean("Set_RotateDir", True); sd.putBoolean("Cmd_Rotate", True); log_msg("NT (Auto): Rotate (Back)"); time.sleep(3)
-    sd.putBoolean("Set_GripperState", False); sd.putBoolean("Cmd_Gripper", True); log_msg("NT (Auto): Gripper (Open)"); time.sleep(1)
-    sd.putBoolean("Set_RotateDir", False); sd.putBoolean("Cmd_Rotate", True); log_msg("NT (Auto): Rotate (Front)"); time.sleep(3)
-    
+    motion.fire("Cmd_DetectObject"); motion.wait(1)
+    pick_and_place()
+
     global_robot_pos = 8.0
-    step_dist = 4.0 
-    global_robot_pos += step_dist 
-    
-    sd.putBoolean("Cmd_Move", False)
-    time.sleep(0.05)
-    
-    sd.putNumber("Set_MoveDist", float(global_robot_pos))
-    sd.putBoolean("Set_MoveState", True)
-    sd.putBoolean("Cmd_Move", True)
+    step_dist = 4.0
+    global_robot_pos += step_dist
+    move_to(global_robot_pos)
     log_msg(f"NT (Auto): Move X {step_dist}cm (目標座標: {global_robot_pos})")
-    time.sleep(2) 
-        
-    cmd_detect(); time.sleep(1.0) 
-    log_msg("AUTO: 自動程序執行完畢！")
-    is_auto_running = False # 解除鎖定
+    motion.wait(2)
+    motion.fire("Cmd_DetectObject"); motion.wait(1)
 
-def cmd_auto(): 
-    global is_auto_running
-    if not is_auto_running:
-        is_auto_running = True
-        threading.Thread(target=auto_sequence_thread, daemon=True).start()
-    else:
-        log_msg("WARN: Auto 程序已經在執行中，請勿重複點擊！")
+def cmd_auto(): return motion.run_sequence("AUTO", auto_sequence)
 
-def work_sequence_thread():
-    global global_robot_pos, is_work_running
+def work_sequence():
+    global global_robot_pos
     log_msg("WORK: 開始執行全自動連續夾取程序 (三段變速版)...")
-    
-    while True: # 如果未來需要可以透過按鈕中斷，可將 True 改為 is_work_running
+
+    while True:  # 由鎖定中止（急停、斷線、移動上限）：motion.wait 與 motion.fire 會丟出 Halted
         log_msg("WORK: 啟動新一輪辨識任務...")
-        cmd_detect()
-        time.sleep(1.0) 
-        
+        motion.fire("Cmd_DetectObject")
+        motion.wait(1.0)
+
         last_cx, last_cy = global_target_cx, global_target_cy
         stable_start_time = time.time()
-        STABLE_THRESHOLD = 30  
+        STABLE_THRESHOLD = 30
         WAIT_TIME = 2.0
 
         log_msg("WORK: 等待目標靜止中...")
         while True:
             if global_detected_count == 0:
                 stable_start_time = time.time()
-                time.sleep(0.5); continue
+                motion.wait(0.5); continue
             dist_moved = math.hypot(global_target_cx - last_cx, global_target_cy - last_cy)
             if dist_moved > STABLE_THRESHOLD:
                 stable_start_time = time.time(); last_cx, last_cy = global_target_cx, global_target_cy
-                time.sleep(0.1); continue
-            if time.time() - stable_start_time >= WAIT_TIME: break 
-            time.sleep(0.1)
-            
-        cam_cx, cam_cy = 320, 240
-        target_cx = global_target_cx
-        error_x = target_cx - cam_cx
-        
+                motion.wait(0.1); continue
+            if time.time() - stable_start_time >= WAIT_TIME: break
+            motion.wait(0.1)
+
+        cam_cx = 320
+        error_x = global_target_cx - cam_cx
+
         if abs(error_x) <= 15:
             log_msg("WORK: ✅ X 軸已精準對齊，準備執行夾取程序！")
         else:
@@ -533,40 +460,22 @@ def work_sequence_thread():
             if abs_dist > 10.0: move_type = "大移動"; step_dist = min(raw_dist, 30.0) if raw_dist > 0 else max(raw_dist, -30.0)
             elif abs_dist > 6.0: move_type = "正常移動"; step_dist = raw_dist
             else: move_type = "小移動"; step_dist = max(2.5, raw_dist) if raw_dist > 0 else min(-2.5, raw_dist)
-            
+
             global_robot_pos += step_dist
-            sd.putBoolean("Cmd_Move", False)  
-            time.sleep(0.05) 
-            sd.putNumber("Set_MoveDist", float(global_robot_pos))
-            sd.putBoolean("Set_MoveState", True) 
-            sd.putBoolean("Cmd_Move", True)
+            move_to(global_robot_pos)
             log_msg(f"WORK: [{move_type}] 往{'右' if step_dist > 0 else '左'}移動 {abs(step_dist):.2f} cm")
-            time.sleep(3.0) 
-            continue 
+            motion.wait(3.0)
+            continue
 
         log_msg("WORK: 目標鎖定，啟動拿取物件程序...")
-        cmd_take(); time.sleep(1)
-        sd.putBoolean("Set_GripperState", True); sd.putBoolean("Cmd_Gripper", True); time.sleep(1)
-        cmd_standby(); time.sleep(1)
-        sd.putBoolean("Set_RotateDir", True); sd.putBoolean("Cmd_Rotate", True); time.sleep(3)
-        sd.putBoolean("Set_GripperState", False); sd.putBoolean("Cmd_Gripper", True); time.sleep(1)
-        sd.putBoolean("Set_RotateDir", False); sd.putBoolean("Cmd_Rotate", True); time.sleep(3)
+        pick_and_place()
+        motion.fire("Cmd_Move", pulse=False, Set_MoveDist=8.0, Set_MoveState=True)
+        motion.wait(3)
 
-        sd.putNumber("Set_MoveDist", float(8.0))
-        sd.putBoolean("Set_MoveState", True) 
-        sd.putBoolean("Cmd_Move", True)
-        time.sleep(3)
-            
         log_msg("WORK: 單次夾取任務完成！準備下一次辨識...")
-        cmd_detect(); time.sleep(1.0) 
-      
-def cmd_work(): 
-    global is_work_running
-    if not is_work_running:
-        is_work_running = True
-        threading.Thread(target=work_sequence_thread, daemon=True).start()
-    else:
-        log_msg("WARN: Work 程序已經在執行中！")
+        motion.fire("Cmd_DetectObject"); motion.wait(1.0)
+
+def cmd_work(): return motion.run_sequence("WORK", work_sequence)
 
 # --- 建立 UI 版面與元件 ---
 clock = pygame.time.Clock()
@@ -575,6 +484,7 @@ rect_A = pygame.Rect(0, 0, 640, 480)
 rect_B = pygame.Rect(640, 0, 200, 480)
 rect_C = pygame.Rect(0, 480, 840, 60) 
 rect_D = pygame.Rect(0, 540, 840, 60)
+rect_E = pygame.Rect(0, 600, 840, 60)
 
 btn_detect = SimpleButton((650, 40, 180, 35), "偵測物件 (Detect)", cmd_detect)
 btn_standby = SimpleButton((650, 85, 180, 35), "待機模式 (Standby)", cmd_standby)
@@ -588,8 +498,21 @@ btn_move = SimpleButton((650, 355, 180, 35), "執行移動 (Move)", cmd_move, bg
 btn_auto = SimpleButton((650, 395, 180, 35), "⭐ 執行 Auto ⭐", cmd_auto, bg_color=ORANGE)
 btn_work = SimpleButton((650, 435, 180, 35), "🔥 執行 Work 🔥", cmd_work, bg_color=RED)
 
+btn_estop = SimpleButton((10, 608, 560, 44), "緊急停止 (E-STOP)", motion.halt, bg_color=RED)
+btn_release = SimpleButton((580, 608, 250, 44), "現場解除急停", motion.release, bg_color=LIGHT_GRAY)
+
 ui_elements = [btn_detect, btn_standby, btn_take, toggle_rotate, btn_rotate, 
-               toggle_gripper, btn_gripper, input_move, btn_move, btn_auto, btn_work]
+               toggle_gripper, btn_gripper, input_move, btn_move, btn_auto, btn_work,
+               btn_estop, btn_release]
+
+# 介面建好後才開始接收遠端指令
+link = RobotLink(motion, CommandGate(max_move_cm=limits["max_move_cm"]), execute_remote, log=log_msg)
+try:
+    link.start()
+    link.listen_forever("command_bridge", handle_handshake)
+except Exception as e:
+    print(f"❌ 無法與 Firebase 對時，不啟動遠端控制: {e}")
+    sys.exit(1)
 
 sys_status = "IDLE"
 sys_coord = "(0, 0, 0)"
@@ -696,6 +619,7 @@ while running:
                 mid_y = (cam_center_y + best_cy) // 2
                 cv2.putText(annotated_frame, f"X:{live_err_x}px", (mid_x, mid_y - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
         else:
+            global_detected_count = 0  # 目標消失就歸零，避免 WORK 用舊座標夾取
             sys_status = "DETECTING..."
             current_status = "detecting"
             sys_coord = "(0, 0, 0)"
@@ -766,6 +690,11 @@ while running:
         draw_text(screen, logs[-2] if len(logs) > 1 else "", font_sm, DARK_GRAY, 10, 550)
         draw_text(screen, logs[-1], font_sm, BLACK, 10, 575)
     pygame.draw.rect(screen, GRAY, rect_D, 2)
+
+    # F. 急停列：鎖定時整列變紅
+    pygame.draw.rect(screen, RED if motion.halted else WHITE, rect_E)
+    btn_estop.draw(screen)
+    btn_release.draw(screen)
 
     pygame.display.flip()
     clock.tick(30)

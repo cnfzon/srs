@@ -1,147 +1,110 @@
-// src/components/MapComponent.tsx
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { MapContainer, TileLayer, Marker, Popup, useMapEvents, useMap } from "react-leaflet";
+import { useEffect, useState } from "react";
+import type { FormEvent } from "react";
+import { MapContainer, Marker, Popup, TileLayer, useMap, useMapEvents } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
+import { resolveTiles } from "@/lib/mapTiles";
+import { STATUS_LABEL } from "@/lib/stock";
+import type { StockStatus } from "@/lib/stock";
+import type { Station } from "@/types/station";
 
-// 修正：使用更符合環保主題的綠色標記（可自定義 Icon）
-const MARKER_ICON = new L.Icon({
-  iconUrl: "https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-2x-green.png",
-  shadowUrl: "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/images/marker-shadow.png",
-  iconSize: [25, 41],
-  iconAnchor: [12, 41],
-});
+// NEXT_PUBLIC_ 變數要寫出完整名稱，建置時才會被代入
+const TILES = resolveTiles(process.env.NEXT_PUBLIC_MAP_TILE_URL, process.env.NEXT_PUBLIC_MAP_TILE_ATTRIBUTION);
+
+const PIN_COLOR: Record<StockStatus, string> = { STABLE: "#10b981", WARNING: "#f59e0b", CRITICAL: "#ef4444" };
+
+// 圖釘直接畫成 SVG，不依賴外部圖片
+const pin = (status: StockStatus, selected: boolean) =>
+  L.divIcon({
+    className: "",
+    iconSize: [28, 40],
+    iconAnchor: [14, 40],
+    popupAnchor: [0, -36],
+    html: `<svg viewBox="0 0 28 40" width="28" height="40"><path d="M14 0C6 0 0 6 0 14c0 10 14 26 14 26s14-16 14-26C28 6 22 0 14 0z" fill="${PIN_COLOR[status]}" stroke="${selected ? "#fff" : "#0b1220"}" stroke-width="2"/><circle cx="14" cy="14" r="5" fill="#fff"/></svg>`,
+  });
+
+export type LocatedStation = Station & { location: NonNullable<Station["location"]> };
+export type NewStation = { name: string; description: string; lat: number; lng: number };
 
 export interface MapProps {
-  stations: any[];
+  stations: LocatedStation[];
   selectedId?: string;
-  onAddStation: (newStation: any) => void;
   onMarkerClick: (id: string) => void;
+  /** 沒有新增權限時不傳，點地圖就不會跳出表單 */
+  onAddStation?: (station: NewStation) => void;
 }
 
-function MapEvents({ onAddStation }: { onAddStation: (newStation: any) => void }) {
-  const [clickedPos, setClickedPos] = useState<L.LatLng | null>(null);
-  const [formData, setFormData] = useState({ 
-    name: "", 
-    description: "", 
-    status: "STABLE" 
-  });
+function AddStationPopup({ onAddStation }: { onAddStation: (station: NewStation) => void }) {
+  const [position, setPosition] = useState<L.LatLng | null>(null);
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  useMapEvents({ click: (e) => setPosition(e.latlng) });
+  if (!position) return null;
 
-  useMapEvents({
-    click(e) { setClickedPos(e.latlng); },
-  });
-
-  const handleSubmit = (e: React.FormEvent) => {
+  const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (clickedPos) {
-      onAddStation({
-        name: formData.name,
-        description: formData.description,
-        status: formData.status,
-        lat: clickedPos.lat,
-        lng: clickedPos.lng,
-      });
-      setClickedPos(null);
-      setFormData({ name: "", description: "", status: "STABLE" });
-    }
+    onAddStation({ name: name.trim(), description: description.trim(), lat: position.lat, lng: position.lng });
+    setPosition(null);
+    setName("");
+    setDescription("");
   };
 
-  return clickedPos ? (
-    <Popup 
-      position={clickedPos} 
-      eventHandlers={{ remove: () => setClickedPos(null) }}
-    >
-      <div className="p-3 min-w-[220px] bg-slate-900 text-white rounded-lg">
-        <h3 className="font-bold text-emerald-400 mb-3 text-sm flex items-center gap-2">
-          ♻️ 新增循環據點
-        </h3>
-        <form onSubmit={handleSubmit} className="flex flex-col gap-3">
-          <div>
-            <label className="text-[10px] text-slate-400 uppercase font-bold tracking-widest">站點名稱 (如: 台北車站 A 站)</label>
-            <input
-              type="text"
-              placeholder="輸入據點名稱..."
-              className="w-full text-[12px] p-2 bg-slate-800 border border-white/10 rounded mt-1 text-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
-              value={formData.name}
-              onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-              required
-            />
-          </div>
-          
-          <div>
-            <label className="text-[10px] text-slate-400 uppercase font-bold tracking-widest">站點位置備註</label>
-            <textarea
-              placeholder="說明具體位置 (如: 東二門入口旁)..."
-              className="w-full text-[12px] p-2 bg-slate-800 border border-white/10 rounded mt-1 text-white h-16 focus:outline-none focus:ring-1 focus:ring-emerald-500"
-              value={formData.description}
-              onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-            />
-          </div>
-
-          <div>
-            <label className="text-[10px] text-slate-400 uppercase font-bold tracking-widest">初始容器狀態</label>
-            <select 
-              className="w-full text-[12px] p-2 bg-slate-800 border border-white/10 rounded mt-1 text-white focus:outline-none"
-              value={formData.status}
-              onChange={(e) => setFormData({ ...formData, status: e.target.value })}
-            >
-              <option value="STABLE">潔淨儲備充足 (Stable)</option>
-              <option value="WARNING">回收桶接近全滿 (Warning)</option>
-              <option value="CRITICAL">潔淨容器耗盡 (Critical)</option>
-            </select>
-          </div>
-
-          <button
-            type="submit"
-            className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-2 rounded text-xs transition-all mt-2 shadow-lg shadow-emerald-500/20"
-          >
-            確認部署據點
-          </button>
-        </form>
-      </div>
+  return (
+    <Popup position={position} eventHandlers={{ remove: () => setPosition(null) }}>
+      <form onSubmit={submit} className="flex min-w-[220px] flex-col gap-3 rounded-lg bg-slate-900 p-3 text-white">
+        <h3 className="text-sm font-bold text-emerald-400">新增據點</h3>
+        <label className="text-xs text-slate-400">
+          據點名稱
+          <input value={name} onChange={(e) => setName(e.target.value)} required maxLength={80}
+            className="mt-1 w-full rounded border border-white/10 bg-slate-800 p-2 text-white" />
+        </label>
+        <label className="text-xs text-slate-400">
+          位置說明
+          <textarea value={description} onChange={(e) => setDescription(e.target.value)} maxLength={200}
+            className="mt-1 h-16 w-full rounded border border-white/10 bg-slate-800 p-2 text-white" />
+        </label>
+        <button type="submit" className="rounded bg-emerald-600 py-2 text-xs font-bold text-white hover:bg-emerald-500">新增</button>
+      </form>
     </Popup>
-  ) : null;
+  );
 }
 
-function MapAutoCenter({ stations, selectedId }: { stations: any[], selectedId?: string }) {
+function FlyToSelected({ target }: { target?: LocatedStation["location"] }) {
   const map = useMap();
+  const lat = target?.latitude;
+  const lng = target?.longitude;
   useEffect(() => {
-    if (!selectedId) return;
-    const selected = stations.find(s => s.id === selectedId);
-    if (selected && map) {
-      map.flyTo([selected.lat, selected.lng], map.getZoom(), { animate: true });
-    }
-  }, [selectedId, map, stations]);
+    if (lat !== undefined && lng !== undefined) map.flyTo([lat, lng], map.getZoom());
+  }, [map, lat, lng]);
   return null;
 }
 
 export default function MapComponent({ stations, selectedId, onAddStation, onMarkerClick }: MapProps) {
-  if (typeof window === "undefined") return null;
-
   return (
-    <div className="h-full w-full">
-      <MapContainer center={[25.0433, 121.5348]} zoom={15} className="h-full w-full" zoomControl={false}>
-        <TileLayer url="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png" />
-        <MapEvents onAddStation={onAddStation} />
-        <MapAutoCenter stations={stations} selectedId={selectedId} />
-        {stations.map((station) => (
-          <Marker
-            key={station.id}
-            position={[station.lat, station.lng]}
-            icon={MARKER_ICON}
-            eventHandlers={{ click: () => onMarkerClick(station.id) }}
-          >
-            <Popup>
-              <div className="text-sm font-bold text-slate-800">
-                {station.name}
-                <div className="text-[10px] text-slate-500 font-normal mt-1">{station.description}</div>
+    <MapContainer center={[25.0433, 121.5348]} zoom={15} className="h-full w-full" zoomControl={false}>
+      <TileLayer url={TILES.url} attribution={TILES.attribution} className={TILES.darken ? "map-tiles-dark" : ""} />
+      {onAddStation && <AddStationPopup onAddStation={onAddStation} />}
+      <FlyToSelected target={stations.find((station) => station.id === selectedId)?.location} />
+      {stations.map((station) => (
+        <Marker
+          key={station.id}
+          position={[station.location.latitude, station.location.longitude]}
+          icon={pin(station.status, station.id === selectedId)}
+          eventHandlers={{ click: () => onMarkerClick(station.id) }}
+        >
+          <Popup>
+            <div className="text-sm font-bold text-slate-800">
+              {station.name}
+              <div className="mt-1 text-xs font-normal text-slate-600">
+                {STATUS_LABEL[station.status]}，共 {station.quantity} 個容器
+                {station.description && <><br />{station.description}</>}
               </div>
-            </Popup>
-          </Marker>
-        ))}
-      </MapContainer>
-    </div>
+            </div>
+          </Popup>
+        </Marker>
+      ))}
+    </MapContainer>
   );
 }
