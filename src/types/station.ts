@@ -1,18 +1,14 @@
-// src/types/station.ts
-export interface InventoryItem {
-  name: string;
-  quantity: number;
-  unit: string;
-}
+import type { StockItem, StockStatus } from "@/lib/stock";
 
 export interface Station {
-  id: string; // 這是 Firebase 自動產生的那個 ID
+  id: string;
   name: string;
   description: string;
-  status: string;
-  location: {
-    latitude: number;
-    longitude: number;
-  };
-  inventory: InventoryItem[];
+  category: string;
+  /** 沒有設定座標時為 null，不會畫在地圖上 */
+  location: { latitude: number; longitude: number } | null;
+  inventory: StockItem[];
+  quantity: number;
+  status: StockStatus;
+  updatedAt: number | null;
 }

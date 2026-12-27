@@ -23,6 +23,11 @@ body {
   background: #0b1220 !important;
 }
 
+/* OpenStreetMap 只有淺色底圖，用濾鏡轉成深色 */
+.map-tiles-dark {
+  filter: invert(1) hue-rotate(180deg) brightness(0.9) contrast(0.9);
+}
+
 /* 優化捲軸樣式 (右側面板使用) */
 .custom-scrollbar::-webkit-scrollbar {
   width: 4px;
