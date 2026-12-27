@@ -1,0 +1,41 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+    // 角色只能由專案擁有者在 Firebase Console 修改
+    function isStaff() {
+      return signedIn()
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['staff', 'admin'];
+    }
+    function validStation(data) {
+      return data.name is string && data.name.size() > 0 && data.name.size() <= 80
+        && data.inventory is list && data.inventory.size() <= 50
+        && data.quantity is int && data.quantity >= 0
+        && data.status in ['STABLE', 'WARNING', 'CRITICAL'];
+    }
+
+    match /users/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow create: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'createdAt'])
+        && request.resource.data.uid == uid
+        && request.resource.data.role == 'user';
+      allow update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+    }
+
+    match /stations/{stationId} {
+      allow read: if signedIn();
+      allow create, update: if isStaff() && validStation(request.resource.data);
+      allow delete: if isStaff();
+    }
+
+    // 預約牽涉庫存，只能由伺服器端 API 寫入
+    match /requests/{requestId} {
+      allow read: if isStaff() || (signedIn() && resource.data.uid == request.auth.uid);
+      allow write: if false;
+    }
+  }
+}
